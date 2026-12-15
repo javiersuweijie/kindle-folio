@@ -1,0 +1,34 @@
+# Folio
+
+A handwriting notebook for the **first-generation Kindle Scribe** and **Apple Silicon Macs**. Write on a blank page or a PDF, then open your notes in Obsidian. Drawing, reading and editing work offline.
+
+| Handwriting & lasso | PDF annotations | Markdown reader |
+|:---:|:---:|:---:|
+| [![A handwritten checklist selected with the lasso, ready to move, transcribe or delete](docs/images/ink.png)](docs/images/ink.png) | [![Weekly PDF planner with highlights, check marks and linked tabs](docs/images/pdf.png)](docs/images/pdf.png) | [![A field note with tasks, a table and a link to another note](docs/images/markdown.png)](docs/images/markdown.png) |
+
+*Sample pages captured from Folio’s desktop renderer. Select a screenshot to enlarge it.*
+
+## Get started
+
+- **Kindle Scribe** · [Build, install and recover](docs/INSTALL.md#kindle-scribe). The experimental Kindle build requires a device already able to run Library scriptlets. A stock Kindle cannot launch it.
+- **Mac** · [Build the app](docs/INSTALL.md#mac) on an M1 or newer Mac running macOS 13 or later.
+- **Sync** · [Set up the optional WebDAV Worker](worker/README.md) to exchange notebooks, Markdown and PDFs through your own private Cloudflare R2 bucket.
+
+## Try it
+
+1. **Move some handwriting.** Open *The creative loop*, choose the lasso beside the arrow and draw around a few words. Drag the selection, delete it or choose **Transcribe**. Review and edit the draft before replacing the ink.
+2. **Annotate a planner.** Import the [sample PDF](tests/Folio-One-Week.pdf). Tap a linked tab, highlight a line or write on the page. Zoom in to pan. **Reset** returns the page to its original position and scale.
+3. **Open the vault.** On Mac, choose **File → Show Folio Folder** and open its `notes/` folder as a vault in Obsidian. Markdown indexes embed SVG or PNG previews without a plugin. Use **Open notebook** in Folio to edit the original strokes.
+4. **Recover a note.** Long-press a notebook to move it to Trash. Open **Sidebar → Trash** to restore it within 30 days. With sync enabled, both actions carry over to linked devices.
+
+### Optional handwriting recognition
+
+Open [Setup.html](Setup.html) locally and configure an image-capable model with an HTTPS Chat Completions endpoint. Save `folio.json` in the [Folio data folder](docs/INSTALL.md#data-and-backups). If you already have settings, merge only the `vision` section. Restart Folio.
+
+**Transcribe** sends an image of the selection to your provider. **Ask Folio** sends the page’s full annotation layer and your prompt. Both exclude the underlying PDF. Check the result before replacing handwriting. Provider fees and privacy policies apply.
+
+## Development
+
+Folio shares a Rust editor between an evdev/FBInk driver on Kindle and an AppKit host on macOS. See [build instructions and local tests](docs/INSTALL.md#local-tests).
+
+[GPL-3.0-or-later](LICENSE) · [Third-party notices](NOTICE.md)

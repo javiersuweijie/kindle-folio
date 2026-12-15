@@ -1,0 +1,15 @@
+{
+  "webdav": {
+    "enabled": false,
+    "url": "https://example.com/dav/Folio/",
+    "username": "",
+    "password": ""
+  },
+  "vision": {
+    "enabled": false,
+    "endpoint": "https://api.openai.com/v1/chat/completions",
+    "api_key": "",
+    "model": "gpt-4.1-mini",
+    "instruction": "What assumptions in these notes should I verify next?"
+  }
+}

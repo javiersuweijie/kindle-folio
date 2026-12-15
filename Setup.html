@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>Folio · Device setup</title>
+<style>
+*{box-sizing:border-box}body{background:white;color:#121212;font:17px/1.5 system-ui,sans-serif;max-width:760px;margin:0 auto;padding:32px 24px 64px}
+header{display:flex;align-items:baseline;justify-content:space-between;border-bottom:3px solid;padding-bottom:12px}
+header b{font:bold 44px Georgia,serif;letter-spacing:-1px}header span{font-size:14px;text-transform:uppercase;letter-spacing:2px}
+h1{font-size:30px;letter-spacing:-.8px;margin-bottom:0}h2{font-size:21px;letter-spacing:-.4px}section{padding:8px 0 20px;border-bottom:1px solid #999}
+p{margin:10px 0 18px;color:#3e3e3e}label{display:block;font-weight:600;margin-top:14px}input,textarea,button{font:inherit;color:inherit}
+input:not([type=checkbox]),textarea{display:block;width:100%;border:1.5px solid #777;padding:10px 13px;margin-top:5px;background:#fff;border-radius:7px}input:focus,textarea:focus,button:focus{outline:3px double #111;outline-offset:3px}
+input[type=checkbox]{width:22px;height:22px;vertical-align:-4px;accent-color:#111;margin-right:10px}button{background:#111;color:white;border:2px solid #111;padding:13px 20px;border-radius:9px;font-weight:650;cursor:pointer}button+button{background:#fff;color:#111;margin-left:8px}small{display:block;margin:16px 0;color:#555}code{font-size:15px}#result{font-weight:bold}h2 label{cursor:pointer}summary{cursor:pointer}
+</style>
+<header><b>Folio</b><span>Scribe setup</span></header>
+<h1>Connect your notebook</h1>
+<p>Both services are optional. This offline page generates a file on your computer. It makes no requests and stores no settings in the browser.</p>
+<form autocomplete="off">
+<section>
+<h2><label><input type="checkbox" id="dav" aria-controls="storage">Sync with WebDAV</label></h2>
+<p>Use a dedicated folder and an app password. Folio will exchange supported files in your notes folder, including drafts, editable notebooks and page previews. Start with a test folder.</p>
+<div hidden id="storage">
+<label>Existing WebDAV folder URL<input id="url" type="url" placeholder="https://cloud.example.org/dav/Folio/"></label>
+<label>Username<input id="username" autocomplete="off"></label>
+<label>App password<input type="password" id="password" autocomplete="new-password"></label>
+<label><input id="pdfs" type="checkbox">Sync existing and future imported PDFs and annotations</label>
+<small>Use Folio Worker 0.6.0 on both devices. After a shared reset, reconnecting a previously linked device automatically erases its local library, including unsynced work. Keep the same choice on both devices. Open Folio’s notes folder as your Obsidian vault on the Mac. Let Folio handle transfers for this folder.</small>
+</div>
+</section>
+<section>
+<h2><label><input type="checkbox" id="vision" aria-controls="model-settings">Use online handwriting tools</label></h2>
+<p>Tap Transcribe in the lasso menu to send only a picture of the selection and a transcription instruction. Ask Folio actions send the page’s full annotation layer. Both use this provider and exclude the PDF background. Provider charges and data policies apply.</p>
+<div hidden id="model-settings">
+<label>Chat Completions endpoint<input type="url" id="endpoint" value="https://api.openai.com/v1/chat/completions"></label>
+<label>Vision model ID<input id="model" value="gpt-4.1-mini"></label>
+<label>API key<input type="password" id="key" autocomplete="new-password"></label>
+<label>Default question for Ask Folio<textarea rows="2" id="instruction">What assumptions in these notes should I verify next?</textarea></label>
+</div>
+</section>
+<h2>Save your settings</h2>
+<p>This creates a new configuration. If you already use sync, preserve its settings before replacing the file. The downloaded file contains credentials in plain text. Copy it over USB into <code>folio/</code>, alongside <code>notes/</code>. Keep it outside your synced vault. Restart Folio or tap Sync.</p>
+<button type="button" id="download">Download folio.json</button><button type="reset">Clear</button>
+<p id="result" role="status"></p>
+<small>Remove folio.json to disconnect both services. Revoke the keys at the provider if you lose the device.</small>
+</form>
+<script>
+const el=id=>document.getElementById(id), get=id=>el(id).value.trim();
+function show(){el('storage').hidden=!el('dav').checked;el('model-settings').hidden=!el('vision').checked;el('result').textContent=''}
+document.querySelector('form').onsubmit=e=>e.preventDefault();
+document.querySelector('form').onreset=()=>setTimeout(show,0);
+el('dav').onchange=el('vision').onchange=show;
+function url(id){const u=new URL(get(id));if(u.protocol!=='https:'||u.username||u.password||u.hash||u.search)throw new Error();return u.href}
+function req(k){if(!get(k))throw new Error();return get(k)}
+el('download').onclick=()=>{
+try{
+ const cfg={webdav:{enabled:false},vision:{enabled:false}};
+ if(el('dav').checked)cfg.webdav={enabled:true,url:url('url'),username:req('username'),password:(req('password'),el('password').value)};
+ if(el('dav').checked && el('pdfs').checked)cfg.sync_pdfs=true;
+ if(el('vision').checked)cfg.vision={enabled:true,endpoint:url('endpoint'),api_key:req('key'),model:req('model'),instruction:req('instruction')};
+ const link=document.createElement('a');link.href=URL.createObjectURL(new Blob([JSON.stringify(cfg,null,2)],{type:'application/json'}));link.download='folio.json';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),5000);el('result').textContent='Copy folio.json into the folio folder on your Kindle.';
+}catch{el('result').textContent='Fill all enabled fields. Use complete HTTPS URLs without passwords, queries, or fragments.'}
+};show();
+</script>
+</html>

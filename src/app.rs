@@ -1,0 +1,1493 @@
+use super::*;
+pub const SHAPES: [&str; 4] = ["box", "circle", "arrow", "line"];
+pub const PAPERS: [&str; 4] = ["dots", "lines", "grid", "blank"];
+#[derive(Default)]
+pub struct Entry {
+    pub mode: String,
+    pub title: String,
+    pub text: String,
+    pub cursor: usize,
+    pub shift: bool,
+    pub original: String,
+    pub frame: Option<(bool, Vec<String>)>,
+}
+impl Entry {
+    pub fn insert(&mut self, text: &str) {
+        self.text.insert_str(self.cursor, text);
+        self.cursor += text.len();
+        self.shift = false;
+    }
+    pub fn left(&self) -> usize {
+        self.text[..self.cursor]
+            .char_indices()
+            .next_back()
+            .map(|p| p.0)
+            .unwrap_or(0)
+    }
+    pub fn right(&self) -> usize {
+        self.text[self.cursor..]
+            .chars()
+            .next()
+            .map(|c| c.len_utf8() + self.cursor)
+            .unwrap_or(self.cursor)
+    }
+}
+// A new stroke needs just a length for undo. An inverse operation owns
+// only the removed tail. Keep snapshots for edits to existing objects.
+pub enum History {
+    Cut(usize),
+    Extend(Vec<Item>),
+    Replace(Vec<Item>),
+}
+impl History {
+    fn apply(self, items: &mut Vec<Item>) -> Self {
+        match self {
+            Self::Cut(n) => Self::Extend(items.split_off(n.min(items.len()))),
+            Self::Extend(mut v) => {
+                let n = items.len();
+                items.append(&mut v);
+                Self::Cut(n)
+            }
+            Self::Replace(v) => Self::Replace(std::mem::replace(items, v)),
+        }
+    }
+}
+pub(crate) struct Drag {
+    pub(crate) cmd: Option<String>,
+    pub(crate) since: Instant,
+    pub(crate) cancelled: bool,
+    tool: usize,
+    start: (f32, f32),
+    prev: (f32, f32),
+    moved: bool,
+    ink: Item,
+    view: View,
+    sel: Option<usize>,
+    finger: bool,
+    threshold: f32,
+}
+pub struct App {
+    pub board: Board,
+    pub books: Vec<Book>,
+    pub idx: usize,
+    pub doc: Option<pdf::Document>,
+    pub pdf: Option<pdf::Paper>,
+    pub view: View,
+    pub tool: usize,
+    pub shape: usize,
+    pub color: u8,
+    pub size: f32,
+    pub focus: bool,
+    pub sel: Option<usize>,
+    pub undo: Vec<History>,
+    pub redo: Vec<History>,
+    pub back: Vec<(usize, usize, View)>,
+    pub menu: String,
+    pub offset: usize,
+    pub entry: Entry,
+    pub vault: vault::Vault,
+    pub anchor: (f32, f32),
+    pub query: String,
+    pub pick_id: usize,
+    pub url: String,
+    pub msg: String,
+    pub until: Instant,
+    pub files: Vec<String>,
+    pub quit: bool,
+    pub dirty: bool,
+    pub(crate) drag: Option<Drag>,
+    pub silent: bool,
+    pub reset_job: Option<reset::Task>,
+    pub job: Option<Child>,
+    pub due: Instant,
+    pub changed: Option<Instant>,
+    ink_job: Option<std::thread::JoinHandle<bool>>,
+    ink_pending: bool,
+    retry_write: Option<Instant>,
+    pub last_ink: Option<Instant>,
+    pub status: String,
+    pub sync: bool,
+    pub pdf_sync: bool,
+    pub layout: layout::Layout,
+    pub connection: connection::Connection,
+    pub probing: bool,
+    pub library: selection::Library,
+    pub lasso: lasso::Lasso,
+}
+impl App {
+    pub fn b(&self) -> &Book {
+        &self.books[self.idx]
+    }
+    pub fn bm(&mut self) -> &mut Book {
+        &mut self.books[self.idx]
+    }
+    pub fn new() -> R<Self> {
+        reset::recover()?;
+        for dir in ["books", "documents", "notes", "import", "PDFs"] {
+            fs::create_dir_all(root().join(dir))?;
+        }
+        let bin = trash::maintain()?;
+        let mut books = vec![];
+        for e in fs::read_dir(root().join("books"))?.flatten() {
+            if e.path().extension().is_some_and(|x| x == "json") {
+                match Book::load(&e.path()) {
+                    Ok(b) => {
+                        let _ = fs::remove_file(root().join("pdf-reload").join(&b.id));
+                        books.push(b)
+                    }
+                    Err(e) => eprintln!("Skipping unreadable book: {e}"),
+                }
+            }
+        }
+        if books.is_empty()
+            && !root().join("books/loop.json").exists()
+            && !root().join("books/.initialized").exists()
+            && bin.records.is_empty()
+        {
+            books = seed()?
+        }
+        books.sort_by_key(|b| std::cmp::Reverse(b.updated));
+        if books.is_empty() {
+            books.push(selection::blank());
+        }
+        if !root().join("books/.initialized").exists() {
+            put(&root().join("books/.initialized"), b"1")?;
+        }
+        let recovering = std::env::var_os("FOLIO_RECOVER").is_some();
+        let last = if recovering {
+            "loop".to_owned()
+        } else {
+            fs::read_to_string(root().join("last-book")).unwrap_or_else(|_| "loop".into())
+        };
+        let idx = books.iter().position(|b| b.id == last).unwrap_or(0);
+        let cfg = jsonfile(&root().join("folio.json")).unwrap_or_default();
+        let mut app = Self {
+            board: Board::new(),
+            books,
+            idx,
+            doc: None,
+            pdf: None,
+            view: View::default(),
+            tool: 2,
+            shape: 0,
+            color: 20,
+            size: 2.4,
+            focus: false,
+            sel: None,
+            undo: vec![],
+            redo: vec![],
+            back: vec![],
+            menu: String::new(),
+            offset: 0,
+            entry: Entry::default(),
+            vault: Default::default(),
+            anchor: (62., 151.),
+            query: String::new(),
+            pick_id: 0,
+            url: String::new(),
+            msg: String::new(),
+            until: Instant::now(),
+            files: vec![],
+            quit: false,
+            dirty: true,
+            drag: None,
+            silent: false,
+            reset_job: None,
+            job: None,
+            due: Instant::now() + Duration::from_secs(if bin.pending() { 3 } else { 300 }),
+            changed: None,
+            ink_job: None,
+            ink_pending: false,
+            retry_write: None,
+            last_ink: None,
+            status: String::new(),
+            connection: Default::default(),
+            probing: false,
+            library: selection::Library::new(bin),
+            lasso: Default::default(),
+            sync: cfg["webdav"]["enabled"] == true,
+            pdf_sync: cfg["sync_pdfs"] == true,
+            layout: layout::Layout::load()?,
+        };
+        if recovering {
+            app.say("Recovered after an interrupted session");
+        }
+        if let Err(e) = app.load_pdf() {
+            app.say(&e.to_string());
+        }
+        Ok(app)
+    }
+    pub fn say(&mut self, s: &str) {
+        self.msg = s.into();
+        self.until = Instant::now() + Duration::from_secs(4);
+        self.dirty = true
+    }
+    pub fn show(&mut self, menu: &str) {
+        self.library.clear();
+        self.entry.frame = None;
+        self.menu = menu.to_string();
+        self.offset = 0;
+        self.msg.clear();
+        self.dirty = true;
+        if menu == "vault" {
+            if let Err(e) = self.vault_list() {
+                self.say(&e.to_string())
+            }
+        }
+        if matches!(menu, "files" | "review") {
+            self.files.clear();
+            if let Ok(map) = layout::Layout::load() {
+                self.layout = map;
+            }
+            for dir in match menu {
+                "review" => vec!["review"],
+                _ => vec!["import", "PDFs", "notes"],
+            } {
+                let base = root().join(dir);
+                let mut files = vec![];
+                walk(&base, &base, &mut files, 0);
+                for file in files {
+                    let lower = file.to_lowercase();
+                    if dir == "notes" && self.layout.known(&file) && !lower.ends_with(".md") {
+                        continue;
+                    }
+                    if menu == "files" && lower.ends_with(".pdf") {
+                        self.files.push(format!("{dir}/{file}"))
+                    }
+                    if menu == "review" {
+                        self.files.push(file);
+                    }
+                }
+            }
+            self.files.sort();
+        }
+    }
+    pub fn edit(&mut self, mode: &str, title: &str, text: &str) {
+        self.entry = Entry {
+            mode: mode.into(),
+            title: title.into(),
+            text: text.into(),
+            cursor: text.len(),
+            ..Default::default()
+        };
+        self.show("edit")
+    }
+    pub(crate) fn load_pdf(&mut self) -> R<()> {
+        self.pdf = None;
+        if let Some(i) = self.b().pages[self.b().pos].pdf {
+            if self.doc.is_none() {
+                self.doc = Some(pdf::Document::open(
+                    &root().join("documents").join(&self.b().pdf),
+                )?);
+            }
+            self.pdf = Some(self.doc.as_ref().unwrap().render(i)?);
+        }
+        Ok(())
+    }
+    // At most one snapshot is being written. New strokes arriving during
+    // that write collapse into a single newer snapshot, never a queue of books.
+    // Only the input thread changes the live Book. Background errors are
+    // retried synchronously with the newest version before changing context.
+    fn submit_ink(&mut self) -> R<()> {
+        self.bm().demo = false;
+        self.bm().updated = stamp();
+        self.changed = Some(Instant::now());
+        self.last_ink = self.changed;
+        self.ink_pending = true;
+        self.poll_ink()
+    }
+    pub fn poll_ink(&mut self) -> R<()> {
+        if self.retry_write.is_some_and(|t| Instant::now() < t) {
+            return Ok(());
+        }
+        if self.ink_job.as_ref().is_some_and(|job| !job.is_finished()) {
+            return Ok(());
+        }
+        if self
+            .ink_job
+            .take()
+            .is_some_and(|job| !job.join().unwrap_or(false))
+        {
+            self.ink_pending = true;
+            return self.flush_ink();
+        }
+        if !self.ink_pending {
+            return Ok(());
+        }
+        if self.job.is_some() {
+            return self.flush_ink();
+        }
+        let snapshot = self.b().clone();
+        match std::thread::Builder::new()
+            .name("folio-save".into())
+            .spawn(move || snapshot.save().is_ok())
+        {
+            Ok(job) => {
+                self.ink_pending = false;
+                self.ink_job = Some(job);
+            }
+            Err(_) => self.flush_ink()?,
+        }
+        Ok(())
+    }
+    pub fn flush_ink(&mut self) -> R<()> {
+        if self
+            .ink_job
+            .take()
+            .is_some_and(|job| !job.join().unwrap_or(false))
+        {
+            self.ink_pending = true;
+        }
+        if self.ink_pending {
+            if let Err(e) = self.store_current() {
+                self.retry_write = Some(Instant::now() + Duration::from_secs(3));
+                return Err(e);
+            }
+            self.retry_write = None;
+            self.ink_pending = false;
+        }
+        Ok(())
+    }
+    pub(crate) fn save(&mut self) -> R<()> {
+        self.bm().demo = false;
+        self.bm().updated = stamp();
+        // The latest edit already contains all strokes, even if there is a
+        // previous snapshot finishing. It must win the final rename.
+        if let Some(job) = self.ink_job.take() {
+            let _ = job.join();
+        }
+        self.ink_pending = true;
+        self.flush_ink()?;
+        self.dirty = true;
+        self.changed = Some(Instant::now());
+        Ok(())
+    }
+    fn store_current(&mut self) -> R<()> {
+        if let Err(err) = self.b().save() {
+            // The sync child can move a remote deletion while the pen is down.
+            // Keep that final input in an independent notebook before reloading.
+            if !trash::blocked(&trash::book_key(&self.b().id))? {
+                return Err(err);
+            }
+            let mut copy = self.b().clone();
+            copy.id = unique();
+            copy.title = format!("Recovered · {}", copy.title);
+            copy.save()?;
+            *self.bm() = copy;
+            self.back.clear();
+            put(&root().join("last-book"), self.b().id.as_bytes())?;
+            self.say("Original in Trash · Saved a recovered notebook");
+        }
+        Ok(())
+    }
+    pub(crate) fn checkpoint(&mut self) {
+        self.remember(History::Replace(self.b().items().to_vec()))
+    }
+    fn remember(&mut self, old: History) {
+        if self.undo.len() >= 40 {
+            self.undo.remove(0);
+        }
+        self.undo.push(old);
+        self.redo.clear()
+    }
+    fn append(&mut self, o: Item) -> R<()> {
+        self.checkpoint();
+        self.bm().items_mut().push(o);
+        self.save()
+    }
+    pub fn go(&mut self, id: usize, pos: usize, remember: bool) -> R<()> {
+        self.flush_ink()?;
+        if id >= self.books.len() || pos >= self.books[id].pages.len() {
+            return Err("Page unavailable".into());
+        }
+        if remember && (id != self.idx || pos != self.b().pos) {
+            self.back.push((self.idx, self.b().pos, self.view));
+            if self.back.len() > 128 {
+                self.back.remove(0);
+            }
+        }
+        if id != self.idx {
+            self.doc = None
+        }
+        self.lasso.clear();
+        self.idx = id;
+        self.bm().pos = pos;
+        self.sel = None;
+        self.show("");
+        self.undo.clear();
+        self.redo.clear();
+        self.view = View::default();
+        self.b().save()?;
+        put(&root().join("last-book"), self.b().id.as_bytes())?;
+        self.load_pdf()
+    }
+    pub(crate) fn add_book(&mut self, b: Book) -> R<()> {
+        b.save()?;
+        self.books.push(b);
+        self.tool = 2;
+        self.changed = Some(Instant::now());
+        self.go(self.books.len() - 1, 0, true)
+    }
+    pub fn import(&mut self, path: &Path) -> R<()> {
+        #[cfg(feature = "kindle")]
+        {
+            let len = fs::metadata(path)?.len();
+            if len > 64 * 1024 * 1024 {
+                return Err("Scribe preview · Use a PDF under 64 MiB".into());
+            }
+            reserve_storage(len)?;
+        }
+        let data = fs::read(path)?;
+        let id = format!("{}.pdf", &hash(&data)[..24]);
+        if let Some(i) = self.books.iter().position(|b| b.pdf == id) {
+            return self.go(i, self.books[i].pos, true);
+        }
+        let file = root().join("documents").join(&id);
+        put(&file, &data)?;
+        drop(data);
+        let doc = pdf::Document::open(&file)?;
+        let mut b = Book::new(
+            "PDFs",
+            &path.file_stem().unwrap_or_default().to_string_lossy(),
+        );
+        b.pdf = id;
+        b.pages = (0..doc.doc.pages().len())
+            .map(|i| Page {
+                pdf: Some(i),
+                items: vec![],
+            })
+            .collect();
+        drop(doc);
+        self.add_book(b)
+    }
+    pub fn links(&self) -> Vec<usize> {
+        self.books
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| {
+                let linked = |s: &Book, d: &Book| {
+                    s.links.contains(&d.id)
+                        || s.pages.iter().any(|p| {
+                            p.items.iter().any(|o| {
+                                o.kind == "link"
+                                    && o.text.split(['@', '|']).next() == Some(d.id.as_str())
+                            })
+                        })
+                };
+                (i != self.idx && (linked(self.b(), b) || linked(b, self.b()))).then_some(i)
+            })
+            .collect()
+    }
+    pub fn targets(&self) -> Vec<usize> {
+        let mut list = vec![];
+        if let Some(pdf) = &self.pdf {
+            for (_, dest) in &pdf.links {
+                if !list.contains(dest) {
+                    list.push(*dest)
+                }
+            }
+        }
+        list
+    }
+    fn follow(&mut self, x: f32, y: f32) -> R<bool> {
+        let hit = self
+            .b()
+            .items()
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, o)| matches!(o.kind.as_str(), "task" | "link") && o.rect.has(x, y));
+        if let Some((i, o)) = hit {
+            if o.kind == "task" {
+                self.checkpoint();
+                let o = &mut self.bm().items_mut()[i];
+                o.done = !o.done;
+                self.save()?;
+            } else if let Some(id) = self
+                .books
+                .iter()
+                .position(|b| o.text.split(['@', '|']).next() == Some(&b.id))
+            {
+                let page = o
+                    .text
+                    .split('|')
+                    .next()
+                    .and_then(|s| s.split_once('@'))
+                    .and_then(|(_, p)| p.parse().ok())
+                    .unwrap_or(self.books[id].pos);
+                self.go(id, page, true)?;
+            } else {
+                return Err("Linked notebook unavailable".into());
+            }
+            return Ok(true);
+        }
+        if let Some(p) = &self.pdf {
+            let mut hits: Vec<_> = p
+                .links
+                .iter()
+                .filter(|(r, _)| r.grow(4. / self.view.z).has(x, y))
+                .collect();
+            hits.sort_by(|(r, _), (s, _)| {
+                let score = |r: Area| (!r.has(x, y), (r.w * r.h) as u32);
+                score(*r).cmp(&score(*s))
+            });
+            if let Some(&(_, dest)) = hits.first().copied() {
+                self.go(self.idx, dest, true)?;
+                return Ok(true);
+            }
+            if let Some((_, url)) = p
+                .web
+                .iter()
+                .find(|(r, _)| r.grow(3. / self.view.z).has(x, y))
+            {
+                self.url = url.clone();
+                self.show("web");
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    fn down(&mut self, x: f32, y: f32, p: f32, finger: bool, rubber: bool) {
+        let cmd = self
+            .board
+            .hits
+            .iter()
+            .rev()
+            .find(|(r, _)| r.has(x, y))
+            .map(|p| p.1.clone());
+        let (u, w) = self.view.from(x, y);
+        let tool = if cmd.is_none() && !rubber && self.lasso.contains(self.view, x, y) {
+            self.lasso.last_move = (0., 0.);
+            lasso::MOVE
+        } else if rubber {
+            4
+        } else if finger && self.tool != lasso::TOOL {
+            1
+        } else {
+            self.tool
+        };
+        if cmd.is_none() && tool != lasso::MOVE && self.lasso.bounds().is_some() {
+            self.lasso.clear();
+            self.dirty = true;
+        }
+        let mut ink = Item::at(
+            if tool == 3 { "marker" } else { "pen" },
+            a(u, w, 0., 0.),
+            "",
+            if tool == 3 { 17. } else { self.size },
+        );
+        ink.gray = if tool == 3 { 193 } else { self.color };
+        ink.add([u, w, p]);
+        // A keyboard contact should never hit-test thousands of pen points.
+        let sel = if cmd.is_none() && tool == 0 {
+            self.b()
+                .items()
+                .iter()
+                .rposition(|o| o.hit(u, w, 4. / self.view.z))
+        } else {
+            None
+        };
+        let linked = cmd.is_none()
+            && !finger
+            && (self.pdf.as_ref().is_some_and(|p| {
+                p.links
+                    .iter()
+                    .any(|(r, _)| r.grow(4. / self.view.z).has(u, w))
+                    || p.web
+                        .iter()
+                        .any(|(r, _)| r.grow(4. / self.view.z).has(u, w))
+            }) || self
+                .b()
+                .items()
+                .iter()
+                .any(|o| matches!(o.kind.as_str(), "link" | "task") && o.rect.has(u, w)));
+        let threshold = if finger {
+            7.
+        } else if linked {
+            4.
+        } else {
+            0.65
+        };
+        self.drag = Some(Drag {
+            since: Instant::now(),
+            cancelled: false,
+            threshold,
+            cmd,
+            tool,
+            start: (x, y),
+            prev: (x, y),
+            moved: false,
+            ink,
+            view: self.view,
+            sel,
+            finger,
+        });
+    }
+    fn erase(&mut self, p: (f32, f32), q: (f32, f32)) {
+        let (x, y) = self.view.from(p.0, p.1);
+        let (u, v) = self.view.from(q.0, q.1);
+        let radius = 9. / self.view.z;
+        let steps = (((x - u).hypot(y - v) / radius).ceil() as usize).clamp(1, 256);
+        let contact = Area::between(x, y, u, v).grow(radius + 13.);
+        self.bm().items_mut().retain(|o| {
+            if !o.rect.intersects(contact) {
+                return true;
+            }
+            !(0..=steps).any(|i| {
+                let t = i as f32 / steps as f32;
+                o.hit(x + t * (u - x), y + t * (v - y), radius)
+            })
+        });
+    }
+    #[cfg(feature = "kindle")]
+    pub fn cancel_touch(&mut self) {
+        if self.drag.as_ref().is_some_and(|d| d.finger) {
+            self.drag = None;
+            self.dirty = true;
+        }
+    }
+    pub fn contact(
+        &mut self,
+        phase: &str,
+        x: f32,
+        y: f32,
+        pressure: f32,
+        finger: bool,
+        rubber: bool,
+    ) -> R<()> {
+        if self.reset_job.is_some() {
+            return Ok(());
+        }
+        if phase == "down" {
+            self.down(x, y, pressure, finger, rubber);
+            return Ok(());
+        }
+        if !matches!(phase, "move" | "up") {
+            return Ok(());
+        }
+        let Some(mut d) = self.drag.take() else {
+            return Ok(());
+        };
+        let up = phase == "up";
+        let dx = x - d.start.0;
+        let dy = y - d.start.1;
+        let (u, w) = self.view.from(x, y);
+        if let Some(cmd) = &d.cmd {
+            if cmd == "mdCaret" {
+                if up {
+                    self.md_point(d.start, (x, y));
+                } else {
+                    self.drag = Some(d)
+                }
+                return Ok(());
+            }
+            if dx.hypot(dy) > 12. {
+                d.cancelled = true;
+            }
+            if !d.cancelled && d.since.elapsed() >= selection::HOLD && self.select_row(cmd, true) {
+                if !up {
+                    d.cmd = Some("noop".into());
+                    self.drag = Some(d)
+                }
+                return Ok(());
+            }
+            if !up {
+                self.drag = Some(d)
+            } else if self.menu == "reader" && dx.abs() > 65. && dx.abs() > dy.abs() {
+                self.action(if dx < 0. { "moreRows" } else { "lessRows" })?
+            } else if dy.abs() > 65. && !self.menu.is_empty() {
+                self.action(if dy < 0. { "moreRows" } else { "lessRows" })?
+            } else if !d.cancelled
+                && dx.hypot(dy) < 18.
+                && (!cmd.starts_with("mdAt:") || d.since.elapsed() >= selection::HOLD)
+            {
+                self.action(cmd)?
+            }
+            return Ok(());
+        }
+        let moved = dx.hypot(dy) > d.threshold;
+        if !d.moved && !moved {
+            if !up {
+                self.drag = Some(d);
+                return Ok(());
+            }
+            if matches!(d.tool, lasso::TOOL | lasso::MOVE) {
+                self.msg.clear();
+                self.dirty = true;
+                return Ok(());
+            }
+            if d.tool != 4 && d.tool != 0 && self.follow(u, w)? {
+                return Ok(());
+            }
+            match d.tool {
+                0 => {
+                    self.sel = d.sel;
+                    self.dirty = true
+                }
+                1 => {}
+                2 | 3 => {
+                    let pt = d.ink.points[0];
+                    let dirty = self.board.segment(self.view, pt, pt, &d.ink);
+                    self.board.publish(dirty, true);
+                    self.finish_ink(d.ink)?;
+                }
+                4 => {
+                    self.checkpoint();
+                    self.erase((x, y), (x, y));
+                    self.save()?;
+                }
+                5 => {
+                    self.anchor = (u, w);
+                    self.edit("text", "Add text", "")
+                }
+                6 => self.show("shapes"),
+                _ => {
+                    self.anchor = (u, w);
+                    self.show("pick");
+                }
+            }
+            return Ok(());
+        }
+        let first = !d.moved;
+        d.moved = true;
+        match d.tool {
+            0 => {
+                if let Some(i) = d.sel {
+                    if first {
+                        self.checkpoint();
+                        self.sel = Some(i)
+                    }
+                    let z = self.view.z;
+                    self.bm().items_mut()[i].shift((x - d.prev.0) / z, (y - d.prev.1) / z);
+                    if up {
+                        self.save()?
+                    }
+                    self.dirty = true
+                }
+            }
+            1 => {
+                // Ignore intermediate samples at fit. A horizontal swipe can
+                // still turn the page once, when the finger lifts.
+                if !self.b().is_pdf() || d.view.z > 1. {
+                    self.view.dx = d.view.dx + dx;
+                    self.view.dy = d.view.dy + dy;
+                    self.dirty = true;
+                }
+                if up
+                    && d.finger
+                    && dx.abs() > 100.
+                    && dx.abs() > dy.abs() * 2.
+                    && d.view.z == 1.
+                    && self.b().pages.len() > 1
+                {
+                    self.view = d.view;
+                    self.action(if dx < 0. { "next" } else { "prev" })?;
+                }
+            }
+            2 | 3 => {
+                let last = *d.ink.points.last().unwrap();
+                if (u - last[0]).hypot(w - last[1]) > 0.14 {
+                    let q = [u, w, if pressure > 0. { pressure } else { last[2] }];
+                    d.ink.add(q);
+                    let dirty = self.board.segment(self.view, last, q, &d.ink);
+                    self.board.publish(dirty, true)
+                }
+                if up {
+                    self.finish_ink(d.ink)?;
+                    return Ok(());
+                }
+            }
+            4 => {
+                if first {
+                    self.checkpoint()
+                }
+                let before = self.b().items().len();
+                self.erase(d.prev, (x, y));
+                self.dirty |= before != self.b().items().len();
+                if up {
+                    self.save()?
+                }
+            }
+            lasso::TOOL => {
+                let last = d.ink.points.last().copied().ok_or("Missing gesture")?;
+                let next = [u, w, 1.];
+                if (u - last[0]).hypot(w - last[1]) * d.view.z >= 1.6 || up {
+                    self.board.lasso_segment(d.view, last, next, true);
+                    d.ink.add(next);
+                }
+                if up {
+                    self.lasso_select(&d.ink);
+                }
+            }
+            lasso::MOVE => {
+                if up && dx.hypot(dy) > 0.5 {
+                    self.lasso_commit(Some((dx / d.view.z, dy / d.view.z)), None)?;
+                }
+                self.dirty = true;
+            }
+            6 => {
+                let mut o = Item::at(SHAPES[self.shape], Area::default(), "", self.size);
+                o.gray = self.color;
+                // Box and ellipse previews store bounds, not points. Anchor
+                // every sample to pen-down, even when the drag changes direction.
+                let (sx, sy) = d.view.from(d.start.0, d.start.1);
+                if self.shape < 2 {
+                    o.rect = Area::between(sx, sy, u, w);
+                    if up && (o.rect.w < 0.5 || o.rect.h < 0.5) {
+                        self.dirty = true;
+                        return Ok(());
+                    }
+                } else {
+                    o.add([sx, sy, 1.]);
+                    o.add([u, w, 1.]);
+                }
+                if up {
+                    self.append(o)?
+                } else {
+                    d.ink = o;
+                    self.dirty = true
+                }
+            }
+            _ => {}
+        }
+        if !up {
+            d.prev = (x, y);
+            self.drag = Some(d)
+        }
+        Ok(())
+    }
+    fn finish_ink(&mut self, ink: Item) -> R<()> {
+        let buttons = self.undo.is_empty() || !self.redo.is_empty();
+        let r = self.view.rect(ink.rect).grow(ink.size * self.view.z + 1.);
+        let overlaps = if self.focus {
+            r.intersects(a(680., 928., 50., 50.))
+        } else {
+            r.y < 74. || r.intersects(ui::BAR.grow(4.)) || r.y + r.h > 941.
+        };
+        self.remember(History::Cut(self.b().items().len()));
+        self.bm().items_mut().push(ink);
+        self.submit_ink()?;
+        self.dirty = overlaps;
+        if !overlaps && buttons && !self.focus {
+            let rect = a(441., 14., 87., 44.);
+            self.board.fill(rect, BG);
+            self.board.icon("undo-2", 461., 36.5, 23., BLACK);
+            self.board.icon("redo-2", 508., 36.5, 23., 174);
+            self.board.publish_region(rect, 3);
+        }
+        Ok(())
+    }
+    pub fn repaint(&mut self) {
+        if self.reset_job.is_some() {
+            self.board.clear(BG);
+            self.board
+                .center("Clearing Folio…", 372., 462., 25., BOLD, BLACK);
+            self.board.center(
+                "Keep Folio open until this finishes.",
+                372.,
+                511.,
+                18.,
+                FONT,
+                65,
+            );
+            self.board.publish(a(0., 0., 744., 992.), false);
+            self.dirty = false;
+            return;
+        }
+        if matches!(self.menu.as_str(), "edit" | "reader") {
+            // The keyboard covers the complete scene. Keep its hit targets and
+            // background until the keyboard layout or an overlay changes.
+            if !self.type_rows() {
+                self.board.clear(BG);
+                self.overlay();
+                self.board.publish(a(0., 0., 744., 992.), false);
+            }
+            self.dirty = false;
+            return;
+        }
+        if let Some(d) = self
+            .drag
+            .as_ref()
+            .filter(|d| d.tool == lasso::MOVE && d.moved)
+        {
+            let dx = d.prev.0 - d.start.0;
+            let dy = d.prev.1 - d.start.1;
+            self.preview_group(dx, dy, self.lasso.last_move);
+            self.lasso.last_move = (dx, dy);
+            self.dirty = false;
+            return;
+        }
+        self.board
+            .page(&self.books[self.idx], self.pdf.as_ref(), self.view);
+        if let Some(d) = &self.drag {
+            if d.moved && d.tool == lasso::TOOL {
+                for pair in d.ink.points.windows(2) {
+                    self.board.lasso_segment(d.view, pair[0], pair[1], false)
+                }
+            }
+            if d.moved && matches!(d.tool, 2 | 3 | 6) {
+                self.board.ink(std::slice::from_ref(&d.ink), self.view)
+            }
+        }
+        if let Some(o) = self.sel.and_then(|i| self.b().items().get(i)) {
+            let r = self.view.rect(o.rect).grow(7.);
+            self.board.round(r, 3., 80, 1.);
+            for x in [r.x, r.x + r.w] {
+                for y in [r.y, r.y + r.h] {
+                    self.board.dot(x, y, 3., 25)
+                }
+            }
+        }
+        self.chrome();
+        self.draw_group();
+        self.overlay();
+        self.board.publish(a(0., 0., 744., 992.), false);
+        self.dirty = false
+    }
+}
+impl App {
+    pub fn action(&mut self, cmd: &str) -> R<()> {
+        if self.reset_job.is_some() {
+            return Ok(());
+        }
+        if self.menu == "reader" {
+            return self.reader_action(cmd);
+        }
+        if self.menu == "edit" && self.entry.mode == "md" {
+            return self.md_action(cmd);
+        }
+        if self.reset_form() {
+            match cmd {
+                "close" => {
+                    self.entry = Entry::default();
+                    self.show("services");
+                    return Ok(());
+                }
+                "eraseConfirmed" => {
+                    return self.begin_reset(if self.entry.mode == reset::SHARED {
+                        reset::Mode::Shared
+                    } else {
+                        reset::Mode::Local
+                    })
+                }
+                "return" | "done" => return Ok(()),
+                _ => (),
+            }
+        }
+        let mut parts = cmd.split(':');
+        let key = parts.next().unwrap_or("");
+        let val = parts.next().unwrap_or("");
+        let n = val.parse::<usize>().unwrap_or(0);
+        let current = self.b().pos;
+        self.dirty = true;
+        if !matches!(cmd, "noop" | "quit" | "close" | "more" | "dismiss") {
+            self.flush_ink()?;
+        }
+        if self.lasso_action(cmd)? || self.manage_action(cmd)? || self.vault_action(cmd)? {
+            return Ok(());
+        }
+        if cmd == "close"
+            && (self.menu == "connection"
+                || self.menu == "edit" && self.entry.mode.starts_with("dav-"))
+        {
+            return self.connection_action("close");
+        }
+        if self.menu == "edit" && !matches!(cmd, "done" | "close") {
+            let e = &mut self.entry;
+            match key {
+                "left" => e.cursor = e.left(),
+                "right" => e.cursor = e.right(),
+                "home" => e.cursor = 0,
+                "end" => e.cursor = e.text.len(),
+                "clear" => {
+                    e.text.clear();
+                    e.cursor = 0
+                }
+                "del" => {
+                    let l = e.left();
+                    e.text.drain(l..e.cursor);
+                    e.cursor = l;
+                }
+                "return" => {
+                    if matches!(e.mode.as_str(), "text" | "editItem" | "inkDraft") {
+                        e.insert("\n")
+                    } else {
+                        self.submit()?
+                    }
+                }
+                "space" => e.insert(" "),
+                "shift" => e.shift = !e.shift,
+                "char" => e.insert(&cmd[5..]),
+                _ => {}
+            }
+            return Ok(());
+        }
+        match key {
+            "noop" => {}
+            "dismiss" => self.msg.clear(),
+            "close" => self.show(""),
+            "quit" => self.quit = true,
+            #[cfg(feature = "kindle")]
+            "refreshPanel" => {
+                self.show("");
+                device::request_refresh();
+            }
+            "library" | "services" | "search" | "files" | "review" | "tasks" | "stars" | "ask"
+            | "more" | "links" | "vault" | "pages" | "help" | "shapes" => self.show(key),
+            "moreRows" => {
+                if self.board.hits.iter().any(|(_, c)| c == "moreRows") {
+                    self.offset += ui::LIMIT
+                }
+            }
+            "lessRows" => self.offset = self.offset.saturating_sub(ui::LIMIT),
+            "open" => self.go(n, parts.next().unwrap_or("0").parse()?, true)?,
+            "back" => {
+                if let Some((id, pos, view)) = self.back.pop() {
+                    self.go(id, pos, false)?;
+                    self.view = view
+                }
+            }
+            "prev" => {
+                if current > 0 {
+                    self.go(self.idx, current - 1, false)?
+                }
+            }
+            "next" => {
+                if current + 1 < self.b().pages.len() {
+                    self.go(self.idx, current + 1, false)?
+                }
+            }
+            "focus" => {
+                self.focus = !self.focus;
+                self.show("")
+            }
+            "star" => {
+                self.bm().star = !self.b().star;
+                self.save()?
+            }
+            "out" | "in" => {
+                let step = if cmd == "in" { 0.25 } else { -0.25 };
+                self.view.zoom(self.view.z + step);
+                if self.b().is_pdf() && self.view.z <= 1. {
+                    self.view.dx = 372. * (1. - self.view.z);
+                    self.view.dy = 496. * (1. - self.view.z);
+                }
+            }
+            "reset" => self.view = View::default(),
+            "add" => {
+                self.bm().pages.push(Page::default());
+                self.go(self.idx, self.b().pages.len() - 1, true)?;
+                self.save()?
+            }
+            "undo" | "redo" => {
+                let new = if key == "undo" {
+                    self.undo.pop()
+                } else {
+                    self.redo.pop()
+                };
+                if let Some(v) = new {
+                    let old = v.apply(self.bm().items_mut());
+                    if key == "undo" {
+                        self.redo.push(old)
+                    } else {
+                        self.undo.push(old)
+                    }
+                    self.sel = None;
+                    self.save()?
+                }
+            }
+            "tool" => {
+                self.sel = None;
+                if n == 8 {
+                    self.show("palette")
+                } else if n == 2 && self.tool == 2 {
+                    self.show("weight")
+                } else if n == 6 {
+                    self.tool = n;
+                    self.show("shapes")
+                } else {
+                    self.tool = n;
+                    if n == lasso::TOOL {
+                        self.say("Loop around ink, then drag inside to move")
+                    }
+                    if n == 7 {
+                        self.say("Tap the page to place a notebook link")
+                    }
+                }
+            }
+            "palette" => {
+                self.color = [20, 90, 149, 234][n];
+                self.tool = 2;
+                self.show("")
+            }
+            "weight" => {
+                self.size = [1.2, 2.4, 4., 7.][n];
+                self.show("")
+            }
+            "shape" => {
+                self.shape = n;
+                self.tool = 6;
+                self.show("")
+            }
+            "paper" if val.is_empty() => self.show("paper"),
+            "paper" => {
+                self.bm().paper = PAPERS[n].into();
+                self.show("");
+                self.save()?
+            }
+            "deselect" => self.sel = None,
+            "duplicate" | "remove" | "editItem" => {
+                if let Some(i) = self.sel {
+                    let mut item = self.b().items()[i].clone();
+                    if key == "editItem" {
+                        self.edit("editItem", "Edit text", &item.text)
+                    } else {
+                        self.checkpoint();
+                        if key == "remove" {
+                            self.bm().items_mut().remove(i);
+                            self.sel = None
+                        } else {
+                            item.shift(24., 24.);
+                            self.bm().items_mut().push(item);
+                            self.sel = Some(self.b().items().len() - 1)
+                        }
+                        self.save()?
+                    }
+                }
+            }
+            "new" => self.edit("new", "New notebook", ""),
+            "task" => self.edit("task", "Add task", ""),
+            "find" => self.edit("find", "Search notebooks", ""),
+            "folder" => self.edit("folder", "Folder", &self.b().folder.clone()),
+            "rename" => self.edit("rename", "Rename notebook", &self.b().title.clone()),
+            "today" => {
+                let title = today();
+                if let Some(i) = self
+                    .books
+                    .iter()
+                    .position(|b| b.folder == "Journal" && b.title == title)
+                {
+                    self.go(i, self.books[i].pos, true)?
+                } else {
+                    let mut b = Book::new("Journal", &title);
+                    b.items_mut()
+                        .push(Item::at("heading", a(55., 116., 610., 56.), &title, 43.));
+                    self.add_book(b)?;
+                }
+            }
+            "pickHere" => {
+                self.anchor = (-1., -1.);
+                self.show("pick")
+            }
+            "web" => {
+                if let Some((_, u)) = self.pdf.as_ref().and_then(|p| p.web.get(n)) {
+                    self.url = u.clone();
+                    self.show("web")
+                }
+            }
+            "browse" => {
+                #[cfg(target_os = "macos")]
+                if !Command::new("/usr/bin/open")
+                    .arg(&self.url)
+                    .status()?
+                    .success()
+                {
+                    return Err("Unable to open this URL".into());
+                }
+                self.show("")
+            }
+            "choosePage" => {
+                self.pick_id = n;
+                self.show("choosePage")
+            }
+            "attach" => {
+                let page = parts.next().and_then(|s| s.parse::<usize>().ok());
+                let id = self.books[n].id.clone();
+                if self.anchor.0 < 0. {
+                    if !self.b().links.contains(&id) {
+                        self.bm().links.push(id)
+                    }
+                    self.save()?
+                } else {
+                    let t = if let Some(i) = page.filter(|_| self.books[n].pages.len() > 1) {
+                        format!("{}@{}|p. {} · {}", id, i, i + 1, self.books[n].title)
+                    } else {
+                        format!("{}|{}", id, self.books[n].title)
+                    };
+                    self.append(Item::at(
+                        "link",
+                        a(self.anchor.0.min(530.), self.anchor.1, 205., 31.),
+                        &t,
+                        17.,
+                    ))?
+                }
+                self.tool = 2;
+                self.show("")
+            }
+            "file" => self.import(&root().join(&self.files[n]))?,
+            "vaultFile" => {
+                let name = self.files.get(n).ok_or("Open this folder again")?.clone();
+                if name.to_ascii_lowercase().ends_with(".svg") {
+                    self.add_book(store::read_ink(&vault::path(&name)?)?)?;
+                } else {
+                    self.vault.trail.clear();
+                    self.vault.scroll = self.offset;
+                    self.open_markdown(&name, 0, "")?;
+                }
+            }
+            "both" => {
+                let msg = keep_both(&self.files[n])?;
+                self.reload_bin()?;
+                self.show("review");
+                self.say(&msg)
+            }
+            "done" => self.submit()?,
+            "clearDevice" => self.reset_prompt(false)?,
+            "clearShared" => self.reset_prompt(true)?,
+            "connection" => self.open_connection()?,
+            "pdfSync" => {
+                if self.job.is_some() {
+                    return Err("Wait for sync to finish".into());
+                }
+                let file = root().join("folio.json");
+                let mut cfg = jsonfile(&file)?;
+                cfg["sync_pdfs"] = json!(!self.pdf_sync);
+                put(&file, &serde_json::to_vec_pretty(&cfg)?)?;
+                self.pdf_sync = !self.pdf_sync;
+                if self.pdf_sync {
+                    self.changed = Some(Instant::now());
+                    if self.sync {
+                        self.due = Instant::now() + Duration::from_secs(2);
+                    }
+                    self.say("Syncing existing and new PDF notebooks");
+                } else {
+                    self.say("PDF sync paused · copies kept");
+                }
+            }
+            "dav" => self.connection_action(val)?,
+            "sync" if !self.sync => self.open_connection()?,
+            "export" | "sync" => {
+                self.show("");
+                self.run(key, "")?
+            }
+            "ai" => {
+                self.show("");
+                self.run(val, "")?
+            }
+            "question" => self.edit("question", "Ask about this page’s ink", ""),
+            _ => {}
+        }
+        Ok(())
+    }
+    fn submit(&mut self) -> R<()> {
+        if self.entry.mode.starts_with("dav-") {
+            return self.commit_field();
+        }
+        let mode = self.entry.mode.clone();
+        let text = self.entry.text.clone();
+        let t = text.trim();
+        if t.is_empty() && mode != "vaultSearch" {
+            return Err("Enter some text first".into());
+        }
+        match mode.as_str() {
+            "new" => {
+                let folder = if self.b().folder == "PDFs" {
+                    "Notes"
+                } else {
+                    &self.b().folder
+                };
+                let book = Book::new(folder, t);
+                self.add_book(book)?;
+                return Ok(());
+            }
+            "find" => {
+                self.query = t.to_lowercase();
+                self.show("search");
+                return Ok(());
+            }
+            "folder" => self.bm().folder = t.into(),
+            "rename" => self.bm().title = t.into(),
+            "vaultSearch" => {
+                self.vault.filter = t.to_lowercase();
+                self.show("vault");
+                return Ok(());
+            }
+            "newmd" | "newFolder" => return self.create_vault_item(t, mode == "newFolder"),
+            "question" => {
+                self.show("");
+                return self.run("ask", t);
+            }
+            "text" => {
+                let (x, y) = self.anchor;
+                let x = x.min(550.);
+                let width = (708. - x).max(158.);
+                let height = 28. * self.board.wrap(t, width, 20., FONT).len() as f32;
+                self.append(Item::at("text", a(x, y, width, height), t, 20.))?;
+                self.tool = 2
+            }
+            "editItem" => {
+                if let Some(i) = self.sel {
+                    self.checkpoint();
+                    let o = &self.b().items()[i];
+                    if o.kind == "text" {
+                        let h =
+                            self.board.wrap(t, o.rect.w, o.size, FONT).len() as f32 * o.size * 1.34;
+                        self.bm().items_mut()[i].rect.h = h;
+                    }
+                    self.bm().items_mut()[i].text = t.into()
+                }
+            }
+            "task" => {
+                let y = self
+                    .b()
+                    .items()
+                    .iter()
+                    .filter(|o| o.kind == "task")
+                    .map(|o| o.rect.y + 58.75)
+                    .fold(137., f32::max);
+                if y > 815. {
+                    self.action("add")?;
+                }
+                self.append(Item::at(
+                    "task",
+                    a(87., if y > 815. { 137. } else { y }, 517., 43.),
+                    t,
+                    27.6,
+                ))?;
+            }
+            _ => {}
+        }
+        self.show("");
+        self.save()
+    }
+    pub fn key(&mut self, k: u32, m: u32) -> R<()> {
+        if self.drag.is_some() {
+            return Ok(());
+        }
+        let ch = [
+            (2, "1234567890-="),
+            (16, "qwertyuiop[]"),
+            (30, "asdfghjkl;'"),
+            (44, "zxcvbnm,./"),
+        ]
+        .iter()
+        .find_map(|(base, s)| k.checked_sub(*base).and_then(|i| s.chars().nth(i as usize)));
+        if self.menu == "reader" {
+            return self.action(match k {
+                1 => "close",
+                103..=105 => "lessRows",
+                106 | 109 | 108 | 57 => "moreRows",
+                18 => "mdEdit",
+                13 => "readPlus",
+                12 => "readMinus",
+                _ => "noop",
+            });
+        }
+        if self.menu == "vault"
+            && k == 1
+            && !self.library.selecting
+            && (!self.vault.dir.is_empty() || !self.vault.filter.is_empty())
+        {
+            return self.action("vaultUp");
+        }
+        if self.menu == "edit" && self.entry.mode == "md" {
+            if let Some(cmd) = mdedit::key(k, m) {
+                return self.action(cmd);
+            }
+        }
+        if self.reviewing_ink() && self.menu != "edit" {
+            return self.action(match k {
+                1 => "close",
+                105 | 104 => "lessRows",
+                106 | 109 => "moreRows",
+                _ => "noop",
+            });
+        }
+        if k == 1 {
+            if !self.menu.is_empty() {
+                return self.action("close");
+            }
+            if self.lasso.bounds().is_some() {
+                return self.action("deselect");
+            }
+            if self.focus {
+                return self.action("focus");
+            }
+            if self.sel.is_some() {
+                return self.action("deselect");
+            }
+            return self.action("back");
+        }
+        if self.menu == "edit" {
+            if let Some(c) = ch {
+                if m & 1 == 0 {
+                    return self.action(&format!(
+                        "char:{}",
+                        if m & 2 != 0 { ui::shift(c) } else { c }
+                    ));
+                }
+            }
+            return self.action(match k {
+                14 => "del",
+                28 if m & 1 != 0 => "done",
+                28 => "return",
+                57 => "space",
+                102 => "home",
+                107 => "end",
+                105 => "left",
+                106 => "right",
+                _ => "noop",
+            });
+        }
+        if m & 1 != 0 {
+            return self.action(match k {
+                44 if m & 2 != 0 => "redo",
+                44 => "undo",
+                49 => "new",
+                31 => "sync",
+                37 => "find",
+                _ => "noop",
+            });
+        }
+        if !self.menu.is_empty() {
+            return self.action(match k {
+                105 => "lessRows",
+                106 => "moreRows",
+                _ => "noop",
+            });
+        }
+        self.action(match k {
+            105 | 104 => "prev",
+            106 | 109 => "next",
+            14 | 111 => "remove",
+            47 => "tool:0",
+            34 => "tool:9",
+            35 => "tool:1",
+            25 if self.tool == 2 => "noop",
+            25 => "tool:2",
+            50 => "tool:3",
+            18 => "tool:4",
+            20 => "tool:5",
+            38 => "tool:7",
+            33 => "focus",
+            12 => "out",
+            13 => "in",
+            11 => "reset",
+            15 => "library",
+            _ => "noop",
+        })
+    }
+}
+fn today() -> String {
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        let time = libc::time(std::ptr::null_mut());
+        libc::localtime_r(&time, &mut tm);
+        format!(
+            "{}-{:02}-{:02}",
+            tm.tm_year + 1900,
+            tm.tm_mon + 1,
+            tm.tm_mday
+        )
+    }
+}

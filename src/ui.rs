@@ -1,0 +1,1064 @@
+use super::*;
+pub const LIMIT: usize = 12;
+pub const KEYS: [&str; 4] = ["1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm,."];
+pub const BAR: Area = Area {
+    x: 56.,
+    y: 865.,
+    w: 632.,
+    h: 69.,
+};
+// The original tools retain their command IDs. Lasso sits between Select and Hand.
+pub const CENTERS: [f32; 10] = [92., 202., 268., 326., 384., 442., 500., 558., 646., 147.];
+pub const ICONS: [&str; 8] = [
+    "mouse-pointer-2",
+    "hand",
+    "pen-line",
+    "highlighter",
+    "eraser",
+    "type",
+    "shapes",
+    "link-2",
+];
+impl App {
+    pub fn chrome(&mut self) {
+        let b = &self.books[self.idx];
+        let count = self.links().len()
+            + self.targets().len()
+            + self.pdf.as_ref().map_or(0, |p| p.web.len());
+        let g = &mut self.board;
+        if self.focus {
+            g.round(a(680., 928., 50., 50.), 14., BG, 0.);
+            g.button("minimize", 705., 953., 21., 65, "focus");
+            return;
+        }
+        g.fill(a(0., 0., 744., 74.), BG);
+        g.fill(a(0., 73., 744., 0.9), 161);
+        g.hit(a(0., 0., 744., 74.), "noop");
+        g.button("panel-left", 38., 36.5, 24., BLACK, "library");
+        let folder = g.fit(&b.folder, 90., 17., FONT);
+        let end = g.text(&folder, 72., 42., 17., FONT, 61);
+        g.text("/", end + 12., 42., 18., FONT, 117);
+        let t = g.fit(&b.title, 335. - end, 17.3, BOLD);
+        let right = g.text(&t, end + 33., 42., 17.3, BOLD, 39);
+        g.hit(a(63., 7., end - 43., 58.), "library");
+        g.hit(a(end + 23., 7., right - end - 17., 58.), "rename");
+        g.button(
+            if b.star { "starred" } else { "star" },
+            right + 26.,
+            36.5,
+            20.,
+            BLACK,
+            "star",
+        );
+        for (x, k, off) in [
+            (461., "undo-2", self.undo.is_empty()),
+            (508., "redo-2", self.redo.is_empty()),
+        ] {
+            g.button(
+                k,
+                x,
+                36.5,
+                23.,
+                if off { 174 } else { BLACK },
+                if x == 461. { "undo" } else { "redo" },
+            )
+        }
+        g.fill(a(537.7, 25., 0.8, 23.), 164);
+        let ask = a(557., 16., 121., 41.);
+        g.round(ask, 11., 90, 1.);
+        g.hit(ask.grow(4.), "ask");
+        g.icon("sparkles", 580., 37., 20., BLACK);
+        g.text("Ask Folio", 597., 42., 16., BOLD, BLACK);
+        g.button("ellipsis", 707., 36.5, 23., BLACK, "more");
+        let bar = BAR;
+        g.round(a(bar.x, bar.y + 2., bar.w, bar.h), 19., 196, 0.);
+        g.round(bar, 19., BG, 0.);
+        g.round(bar, 19., 74, 1.);
+        g.hit(bar.grow(3.), "noop");
+        for x in [235., 601.] {
+            g.fill(a(x - 0.4, 885., 0.8, 30.), 151)
+        }
+        for (i, x) in CENTERS.into_iter().enumerate() {
+            let selected = i == self.tool;
+            if selected {
+                g.round(a(x - 27.5, 873., 55., 53.), 13., 20, 0.)
+            }
+            if i == lasso::TOOL {
+                g.lasso_icon(x, 899., if selected { 255 } else { BLACK });
+                if selected {
+                    g.line(x - 6., 919., x + 6., 919., 1.8, 255);
+                }
+            } else if i < 8 {
+                g.icon(
+                    ICONS[i],
+                    x,
+                    899.5,
+                    if i == 1 { 26. } else { 27. },
+                    if selected { 255 } else { BLACK },
+                );
+                if selected {
+                    g.line(x - 6., 919., x + 6., 919., 1.8, 255)
+                }
+            } else {
+                g.dot(x, 899.5, 12.5, self.color);
+                if self.color > 220 {
+                    g.round(a(x - 12.5, 887., 25., 25.), 12.5, 75, 1.)
+                }
+            }
+            g.hit(a(x - 27.5, 869., 55., 61.), format!("tool:{i}"));
+        }
+        g.button("minus", 36., 965., 20., 68, "out");
+        g.center(
+            &format!("{:.0}%", self.view.z * 100.),
+            82.,
+            970.,
+            15.,
+            FONT,
+            53,
+        );
+        g.hit(a(58., 943., 50., 45.), "reset");
+        g.button("plus", 129., 965., 20., 68, "in");
+        if !self.back.is_empty() {
+            g.button("corner-up-left", 199., 965., 21., 43, "back")
+        }
+        if b.pages.len() > 1 {
+            g.button(
+                "chevron-left",
+                292.,
+                965.,
+                22.,
+                if b.pos == 0 { 170 } else { 45 },
+                "prev",
+            );
+            g.button(
+                "chevron-right",
+                452.,
+                965.,
+                22.,
+                if b.pos + 1 == b.pages.len() { 170 } else { 45 },
+                "next",
+            );
+            g.center(
+                &format!("{} / {}", b.pos + 1, b.pages.len()),
+                372.,
+                970.,
+                15.,
+                BOLD,
+                48,
+            );
+            g.hit(a(320., 940., 104., 50.), "pages")
+        }
+        if b.is_pdf() {
+            g.round(a(489., 948., 72., 34.), 9., 120, 0.9);
+            g.center("Reset", 525., 970., 15., BOLD, BLACK);
+            g.hit(a(478., 941., 89., 49.), "reset");
+        }
+        g.icon("link-2", 600., 965., 20., 55);
+        g.text(
+            &format!("{count} link{}", if count == 1 { "" } else { "s" }),
+            617.,
+            970.,
+            15.,
+            FONT,
+            53,
+        );
+        g.hit(a(573., 941., 101., 50.), "links");
+        g.fill(a(679., 955., 0.7, 20.), 166);
+        g.button("maximize", 707., 965., 20., 54, "focus");
+        if let Some(i) = self.sel {
+            if let Some(o) = b.items().get(i) {
+                let r = self.view.rect(o.rect);
+                let x = (r.x + r.w / 2.).clamp(107., 637.);
+                let y = if r.y > 142. {
+                    r.y - 37.
+                } else {
+                    (r.y + r.h + 36.).min(825.)
+                };
+                g.round(a(x - 81., y - 24., 162., 48.), 12., BG, 0.);
+                g.round(a(x - 81., y - 24., 162., 48.), 12., 80, 1.);
+                g.button("copy", x - 51., y, 21., BLACK, "duplicate");
+                g.button("trash-2", x, y, 21., BLACK, "remove");
+                if matches!(o.kind.as_str(), "text" | "task" | "heading") {
+                    g.button("file-pen-line", x + 51., y, 21., BLACK, "editItem")
+                } else {
+                    g.button("x", x + 51., y, 21., BLACK, "deselect")
+                }
+            }
+        }
+    }
+    pub fn overlay(&mut self) {
+        if !self.menu.is_empty() {
+            self.board.hit(
+                a(0., 0., 744., 992.),
+                if matches!(self.menu.as_str(), "edit" | "reader") {
+                    "noop"
+                } else {
+                    "close"
+                },
+            );
+            match self.menu.as_str() {
+                "inkWait" | "inkReview" => self.transcript_modal(),
+                "reader" => self.render_markdown(),
+                "edit" if self.entry.mode == "md" => self.md_keyboard(),
+                "edit" => self.keyboard(),
+                "connection" => self.render_connection(),
+                "palette" | "shapes" | "weight" => self.palette(),
+                _ => self.list(),
+            }
+        }
+        if self.library.confirm {
+            self.confirm_trash()
+        }
+        if !self.msg.is_empty() {
+            let g = &mut self.board;
+            let t = g.fit(&self.msg, 630., 16., FONT);
+            let w = g.width(&t, 16., FONT) + 38.;
+            g.round(a(372. - w / 2., 794., w, 48.), 12., 20, 0.);
+            g.center(&t, 372., 824., 16., FONT, 255);
+            g.hit(a(372. - w / 2., 794., w, 48.), "dismiss")
+        }
+    }
+    fn palette(&mut self) {
+        let g = &mut self.board;
+        let kind = self.menu.as_str();
+        let cx = match kind {
+            "palette" => 533.,
+            "shapes" => 490.,
+            _ => 250.,
+        };
+        let r = a(cx - 130., 776., 260., 70.);
+        g.round(r, 16., BG, 0.);
+        g.round(r, 16., 68, 1.);
+        g.hit(r, "noop");
+        for i in 0..4 {
+            let x = cx - 93. + 62. * i as f32;
+            let active = match kind {
+                "palette" => self.color == [20, 90, 149, 234][i],
+                "weight" => self.size == [1.2, 2.4, 4., 7.][i],
+                _ => self.shape == i,
+            };
+            if active {
+                g.round(a(x - 24., 787., 48., 48.), 10., 25, 1.5)
+            }
+            match kind {
+                "palette" => g.dot(x, 811., 14., [20, 90, 149, 234][i]),
+                "weight" => g.line(x - 13., 819., x + 13., 803., [1.2, 2.4, 4., 7.][i], BLACK),
+                _ => {
+                    if i == 3 {
+                        g.line(x - 11., 820., x + 11., 802., 2., BLACK)
+                    } else {
+                        g.icon(
+                            ["square", "circle", "arrow-up-right"][i],
+                            x,
+                            811.,
+                            25.,
+                            BLACK,
+                        )
+                    }
+                }
+            }
+            g.hit(
+                a(x - 29., 780., 58., 62.),
+                format!("{}:{i}", if kind == "shapes" { "shape" } else { kind }),
+            );
+        }
+    }
+    fn list(&mut self) {
+        let b = self.b();
+        let mut rows = Vec::<(String, String, String)>::new();
+        let mut row =
+            |icon: &str, label: &str, cmd: &str| rows.push((icon.into(), label.into(), cmd.into()));
+        let name = match self.menu.as_str() {
+            "trash" => {
+                let now = stamp();
+                let mut entries: Vec<_> = self
+                    .library
+                    .bin
+                    .records
+                    .values()
+                    .filter(|e| e.visible(now))
+                    .collect();
+                entries.sort_by_key(|e| std::cmp::Reverse(e.deleted));
+                for e in entries {
+                    let days = trash::WINDOW
+                        .saturating_sub(now.saturating_sub(e.deleted))
+                        .div_ceil(trash::DAY);
+                    row(
+                        "rotate-ccw",
+                        &format!(
+                            "{}\n{days} day{} left",
+                            e.title,
+                            if days == 1 { "" } else { "s" }
+                        ),
+                        &format!("recover:{}", e.key),
+                    );
+                }
+                "Trash"
+            }
+            "library" | "search" | "stars" | "pick" => {
+                if self.menu == "library" {
+                    row("file-plus-2", "New notebook", "new");
+                    row("calendar-days", "Today", "today");
+                    row("search", "Search notebooks", "find");
+                    row("star", "Starred", "stars");
+                    row("list-checks", "Open tasks", "tasks");
+                    row("folder-open", "PDFs & imports", "files");
+                    row("file-text", "Obsidian vault", "vault");
+                    row("refresh-cw", "Sync & services", "services");
+                }
+                let mut ids: Vec<_> = (0..self.books.len()).collect();
+                ids.sort_by_key(|&i| {
+                    (self.books[i].demo, std::cmp::Reverse(self.books[i].updated))
+                });
+                for i in ids {
+                    let book = &self.books[i];
+                    if self.empty_sheet(book) {
+                        continue;
+                    }
+                    if self.menu == "stars" && !book.star || self.menu == "pick" && i == self.idx {
+                        continue;
+                    }
+                    let mut page = book.pos;
+                    if self.menu == "search"
+                        && !format!("{} {}", book.folder, book.title)
+                            .to_lowercase()
+                            .contains(&self.query)
+                    {
+                        if let Some(j) = book.pages.iter().position(|p| {
+                            p.items.iter().any(|o| {
+                                o.kind != "art" && o.text.to_lowercase().contains(&self.query)
+                            })
+                        }) {
+                            page = j
+                        } else {
+                            continue;
+                        }
+                    }
+                    row(
+                        if book.star {
+                            "starred"
+                        } else if book.pdf.is_empty() {
+                            "notebook-pen"
+                        } else {
+                            "file-text"
+                        },
+                        &format!("{}  /  {}", book.folder, book.title),
+                        &format!(
+                            "{}:{i}:{page}",
+                            if self.menu == "pick" && self.anchor.0 >= 0. && book.pages.len() > 1 {
+                                "choosePage"
+                            } else if self.menu == "pick" {
+                                "attach"
+                            } else {
+                                "open"
+                            }
+                        ),
+                    )
+                }
+                match self.menu.as_str() {
+                    "search" => "Search results",
+                    "pick" => "Link to a notebook",
+                    "stars" => "Starred",
+                    _ => "Folio",
+                }
+            }
+            "more" => {
+                for (icon, label, cmd) in [
+                    ("file-plus-2", "Add page", "add"),
+                    ("grid-2x2", "All pages", "pages"),
+                    ("list-checks", "Add task", "task"),
+                    ("file-pen-line", "Rename notebook", "rename"),
+                    ("folder-input", "Change folder", "folder"),
+                    ("grid-2x2", "Paper style", "paper"),
+                    ("link-2", "Links & backlinks", "links"),
+                    ("file-down", "Export PDF", "export"),
+                    ("refresh-cw", "Sync now", "sync"),
+                    ("expand", "Focus mode", "focus"),
+                    ("circle-help", "Shortcuts & gestures", "help"),
+                    ("x", "Close Folio", "quit"),
+                ] {
+                    if cmd != "paper" || !b.is_pdf() {
+                        row(icon, label, cmd)
+                    }
+                }
+                "Notebook"
+            }
+            "files" => {
+                row("refresh-cw", "Refresh import folder", "files");
+                for (i, book) in self.books.iter().enumerate() {
+                    if !book.pdf.is_empty() {
+                        row("book-open", &book.title, &format!("open:{i}:{}", book.pos))
+                    }
+                }
+                for (i, t) in self.files.iter().enumerate() {
+                    row("file-text", t, &format!("file:{i}"))
+                }
+                "Open a PDF"
+            }
+            "vault" => {
+                row("file-plus-2", "", "vaultTools");
+                for (i, f) in self.vault.folders.iter().enumerate() {
+                    row("folder", vault::leaf(f), &format!("folderOpen:{i}"));
+                }
+                for (i, f) in self.files.iter().enumerate() {
+                    let icon = if f.to_ascii_lowercase().ends_with(".svg") {
+                        "pen-line"
+                    } else {
+                        "file-text"
+                    };
+                    let caption = if self.vault.filter.is_empty() {
+                        vault::title(f).into()
+                    } else {
+                        format!(
+                            "{}\n{}",
+                            vault::title(f),
+                            if vault::parent(f).is_empty() {
+                                "Vault"
+                            } else {
+                                vault::parent(f)
+                            }
+                        )
+                    };
+                    row(icon, &caption, &format!("vaultFile:{i}"))
+                }
+                "Obsidian vault"
+            }
+            "review" => {
+                for (i, t) in self.files.iter().enumerate() {
+                    row("files", &format!("Keep both · {t}"), &format!("both:{i}"))
+                }
+                "Sync conflicts"
+            }
+            "services" => {
+                row("cloud", "WebDAV & Cloudflare R2", "connection");
+                if self.sync {
+                    row("refresh-cw", "Sync now", "sync");
+                }
+                row("files", "Review conflicts", "review");
+                row("file-text", "Open Markdown & SVG", "vault");
+                row(
+                    if self.pdf_sync { "check" } else { "file-text" },
+                    if self.pdf_sync {
+                        "Sync imported PDFs · On"
+                    } else {
+                        "Sync imported PDFs · Off"
+                    },
+                    "pdfSync",
+                );
+                row(
+                    "clock-3",
+                    if self.sync {
+                        "Automatic · every five minutes"
+                    } else {
+                        "Sync off · local notes only"
+                    },
+                    "noop",
+                );
+                if !self.status.is_empty() {
+                    row("clock-3", &self.status, "noop")
+                }
+                "Sync & services"
+            }
+            "tasks" => {
+                row("plus", "Add task here", "task");
+                for (i, b) in self.books.iter().enumerate() {
+                    for (j, p) in b.pages.iter().enumerate() {
+                        for o in &p.items {
+                            if o.kind == "task" && !o.done {
+                                row(
+                                    "square",
+                                    &format!("{}  /  {}", b.title, o.text),
+                                    &format!("open:{i}:{j}"),
+                                )
+                            }
+                        }
+                    }
+                }
+                "Open tasks"
+            }
+            "ask" => {
+                row("scan-text", "Transcribe handwriting", "ai:transcribe");
+                row("align-left", "Organize notes", "ai:organize");
+                row("list-checks", "Extract tasks", "ai:tasks");
+                row("message-square-text", "Ask a question", "question");
+                row("file-text", "Review saved drafts", "vault");
+                "Ask Folio"
+            }
+            "paper" => {
+                for (i, t) in ["Dots", "Lines", "Grid", "Blank"].iter().enumerate() {
+                    row(
+                        if b.paper == PAPERS[i] {
+                            "check"
+                        } else {
+                            "grid-2x2"
+                        },
+                        t,
+                        &format!("paper:{i}"),
+                    )
+                }
+                "Paper"
+            }
+            "choosePage" => {
+                let dest = &self.books[self.pick_id];
+                for i in 0..dest.pages.len() {
+                    row(
+                        "file-text",
+                        &format!("Page {} · {}", i + 1, dest.title),
+                        &format!("attach:{}:{i}", self.pick_id),
+                    )
+                }
+                "Choose a page"
+            }
+            "web" => {
+                for line in self
+                    .board
+                    .wrap(&self.url, 245., 16., FONT)
+                    .into_iter()
+                    .take(7)
+                {
+                    row("link-2", &line, "noop")
+                }
+                if cfg!(target_os = "macos") {
+                    row("external-link", "Open in browser", "browse")
+                }
+                row("x", "Close", "close");
+                "Web link"
+            }
+            "links" => {
+                row("plus", "Link a notebook", "pickHere");
+                for i in self.targets() {
+                    row(
+                        "arrow-right",
+                        &format!("PDF · Page {}", i + 1),
+                        &format!("open:{}:{i}", self.idx),
+                    )
+                }
+                if let Some(p) = &self.pdf {
+                    for (i, (_, url)) in p.web.iter().enumerate() {
+                        row("external-link", url, &format!("web:{i}"))
+                    }
+                }
+                for i in self.links() {
+                    let d = &self.books[i];
+                    row("link-2", &d.title, &format!("open:{i}:{}", d.pos))
+                }
+                "Links & backlinks"
+            }
+            "pages" => {
+                row("plus", "Add page", "add");
+                for (i, p) in b.pages.iter().enumerate() {
+                    let t = p
+                        .items
+                        .iter()
+                        .find(|o| matches!(o.kind.as_str(), "text" | "heading" | "task"))
+                        .map(|o| o.text.lines().next().unwrap_or(""))
+                        .unwrap_or("");
+                    row(
+                        if b.pos == i { "check" } else { "file" },
+                        &format!("Page {}   {t}", i + 1),
+                        &format!("open:{}:{i}", self.idx),
+                    )
+                }
+                "Pages"
+            }
+            _ => {
+                for (i, t) in [
+                    "Tap a PDF link to jump",
+                    "Drag across a link to write",
+                    "Tap a checkbox to complete it",
+                    "Select an object to move or delete",
+                    "G   Lasso ink to move or transcribe",
+                    "Tap the active pen to set its width",
+                    "Tap the percentage to reset zoom",
+                    "Swipe to turn a page",
+                    "P   Pen       E   Erase       H   Pan",
+                    "V   Select    T   Text        F   Focus",
+                    "Arrows   Previous / next",
+                    "Esc   Close or go back",
+                ]
+                .iter()
+                .enumerate()
+                {
+                    row(if i < 7 { "hand" } else { "keyboard" }, t, "noop")
+                }
+                "Quick guide"
+            }
+        };
+        let supports = selection::supports(&self.menu);
+        let row_keys: Vec<_> = rows.iter().map(|r| self.row_identity(&r.2)).collect();
+        self.library.all = row_keys.iter().flatten().cloned().collect();
+        let disposable = !self.empty_sheet(self.b());
+        let choosing = self.library.selecting;
+        let wide = matches!(
+            self.menu.as_str(),
+            "library"
+                | "trash"
+                | "pick"
+                | "files"
+                | "vault"
+                | "review"
+                | "search"
+                | "tasks"
+                | "stars"
+                | "services"
+        );
+        let g = &mut self.board;
+        let w = if wide { 421. } else { 333. };
+        let left = if wide { 0. } else { 744. - w - 17. };
+        let top = if wide { 0. } else { 75. };
+        let h = if wide {
+            992.
+        } else {
+            (rows.len().min(LIMIT) as f32 * 53. + 101.)
+                + if rows.len() > LIMIT || self.menu == "ask" {
+                    67.
+                } else {
+                    0.
+                }
+        };
+        let panel = a(left, top, w, h);
+        if wide {
+            g.fill(panel, BG);
+            g.fill(a(w, 0., 1., 992.), 65)
+        } else {
+            g.round(panel, 16., BG, 0.);
+            g.round(panel, 16., 65, 1.)
+        }
+        g.hit(panel, "noop");
+        let heading = if choosing {
+            format!("{} selected", self.library.selected.len())
+        } else {
+            name.into()
+        };
+        if self.menu == "vault"
+            && !choosing
+            && (!self.vault.dir.is_empty() || !self.vault.filter.is_empty())
+        {
+            let searching = !self.vault.filter.is_empty();
+            let label = if searching {
+                &self.vault.filter
+            } else {
+                vault::leaf(&self.vault.dir)
+            };
+            let breadcrumb = if searching {
+                "Search results"
+            } else if vault::parent(&self.vault.dir).is_empty() {
+                "Vault"
+            } else {
+                vault::leaf(vault::parent(&self.vault.dir))
+            };
+            g.icon("chevron-left", 28., 37., 23., BLACK);
+            g.text(&g.fit(breadcrumb, 203., 14., FONT), 50., 27., 14., FONT, 78);
+            g.text(&g.fit(label, 203., 21., BOLD), 50., 54., 21., BOLD, BLACK);
+            g.hit(a(0., 0., 257., 70.), "vaultUp");
+        } else {
+            g.text(&heading, left + 24., top + 46., 23., BOLD, BLACK);
+        }
+        if supports && !self.library.all.is_empty() {
+            g.center(
+                if choosing { "Done" } else { "Select" },
+                304.,
+                44.,
+                16.,
+                BOLD,
+                BLACK,
+            );
+            g.hit(
+                a(262., 10., 87., 54.),
+                if choosing { "stopSelect" } else { "selectMode" },
+            );
+        }
+        #[cfg(feature = "kindle")]
+        if self.menu == "more" {
+            g.center("Refresh", left + w - 152., top + 43., 16., BOLD, BLACK);
+            g.hit(a(left + w - 188., top + 12., 72., 50.), "refreshPanel");
+        }
+        if self.menu == "more" && disposable {
+            g.button(
+                "trash-2",
+                left + w - 89.,
+                top + 37.,
+                20.,
+                BLACK,
+                "currentTrash",
+            );
+        }
+        g.button("x", left + w - 36., top + 37., 23., BLACK, "close");
+        g.fill(a(left + 22., top + 72., w - 44., 0.8), 158);
+        for (i, (icon, label, cmd)) in rows.iter().skip(self.offset).take(LIMIT).enumerate() {
+            let y = top + 103. + 53. * i as f32;
+            if self.menu == "library" && i + self.offset == 8 {
+                g.fill(a(left + 22., y - 27., w - 44., 0.9), 155)
+            }
+            if cmd == "vaultTools" {
+                if choosing {
+                    g.text("Choose files to move to Trash", 24., 109., 16., FONT, 74);
+                } else {
+                    let search = !self.vault.filter.is_empty();
+                    let tools = if search {
+                        [
+                            ("arrow-left", "Back", "vaultUp"),
+                            ("search", "Find", "vaultSearch"),
+                            ("folder", "Root", "vaultRoot"),
+                        ]
+                    } else {
+                        [
+                            ("file-plus-2", "Note", "newmd"),
+                            ("folder", "Folder", "newFolder"),
+                            ("search", "Find", "vaultSearch"),
+                        ]
+                    };
+                    for (j, (icon, label, action)) in tools.into_iter().enumerate() {
+                        let x = 36. + j as f32 * 138.;
+                        g.icon(icon, x, y, 20., BLACK);
+                        g.text(label, x + 22., y + 6., 16., BOLD, BLACK);
+                        g.hit(a(x - 28., y - 25., 130., 50.), action);
+                    }
+                    if rows.len() == 1 {
+                        g.icon(
+                            if search { "search-x" } else { "folder-open" },
+                            210.,
+                            332.,
+                            36.,
+                            85,
+                        );
+                        g.center(
+                            if search {
+                                "No matching notes"
+                            } else {
+                                "This folder is empty"
+                            },
+                            210.,
+                            383.,
+                            19.,
+                            BOLD,
+                            54,
+                        );
+                    }
+                }
+                g.fill(a(20., 129., 381., 0.8), 177);
+                continue;
+            }
+            let key = row_keys[self.offset + i].as_ref().map(|p| &p.0);
+            let disabled = choosing && key.is_none();
+            let color = if disabled { 154 } else { BLACK };
+            let x = left + 36.;
+            if choosing && key.is_some() {
+                let selected = key.is_some_and(|k| self.library.selected.contains_key(k));
+                let rect = a(x - 10., y - 10., 20., 20.);
+                g.round(rect, 4., BLACK, if selected { 0. } else { 1.4 });
+                if selected {
+                    g.icon("check", x, y, 16., 255);
+                }
+            } else {
+                g.icon(icon, x, y, 21., color)
+            }
+            if cmd.starts_with("folderOpen:") {
+                g.text(
+                    &g.fit(label, 292., 17., BOLD),
+                    65.,
+                    y + 6.,
+                    17.,
+                    BOLD,
+                    color,
+                );
+                g.icon("chevron-right", 383., y, 19., color);
+            } else if self.menu == "trash" || self.menu == "vault" && !self.vault.filter.is_empty()
+            {
+                let (title, days) = label.rsplit_once('\n').unwrap_or((label, ""));
+                let title = g.fit(title, w - 93., 17., FONT);
+                g.text(&title, left + 65., y - 3., 17., FONT, color);
+                g.text(days, left + 65., y + 17., 13.5, FONT, 85);
+            } else {
+                let text = g.fit(label, w - 91., 17., FONT);
+                g.text(&text, left + 65., y + 6., 17., FONT, color);
+            }
+            g.hit(
+                a(left + 6., y - 26., w - 12., 52.),
+                if disabled { "noop" } else { cmd.as_str() },
+            );
+        }
+        if rows.is_empty() {
+            if self.menu == "trash" {
+                g.icon("trash-2", 210., 363., 36., 78);
+                g.center("Trash is empty", 210., 419., 20., BOLD, 43);
+            } else {
+                g.text("Nothing here yet", left + 24., top + 116., 17., FONT, 100);
+            }
+        }
+        if rows.len() > LIMIT {
+            let y = if self.menu == "files" {
+                812.
+            } else if supports {
+                858.
+            } else {
+                top + h - 51.
+            };
+            g.center(
+                &format!(
+                    "{} / {}",
+                    self.offset / LIMIT + 1,
+                    rows.len().div_ceil(LIMIT)
+                ),
+                left + w / 2.,
+                y + 6.,
+                16.,
+                FONT,
+                65,
+            );
+            if self.offset > 0 {
+                g.button("chevron-left", left + 50., y, 22., BLACK, "lessRows")
+            }
+            if self.offset + LIMIT < rows.len() {
+                g.button("chevron-right", left + w - 50., y, 22., BLACK, "moreRows")
+            }
+        }
+        if self.menu == "ask" {
+            g.text(
+                "Sends this page’s ink to your",
+                left + 24.,
+                top + h - 50.,
+                15.,
+                FONT,
+                68,
+            );
+            g.text(
+                "configured vision provider.",
+                left + 24.,
+                top + h - 27.,
+                15.,
+                FONT,
+                68,
+            );
+        }
+        if self.menu == "services" {
+            g.fill(a(24., 784., 373., 1.), 145);
+            g.text("Reset library", 26., 824., 16., BOLD, 75);
+            for (y, label, detail, cmd) in [
+                (
+                    870.,
+                    "Clear this device…",
+                    "Pause sync and keep R2 copies",
+                    "clearDevice",
+                ),
+                (
+                    947.,
+                    "Erase everywhere…",
+                    "Clear R2 and all linked devices",
+                    "clearShared",
+                ),
+            ] {
+                g.icon("trash-2", 36., y, 21., BLACK);
+                g.text(label, 65., y - 2., 17., BOLD, BLACK);
+                g.text(detail, 65., y + 20., 14., FONT, 80);
+                g.hit(a(8., y - 33., 403., 69.), cmd);
+            }
+        }
+        if self.menu == "files" && !choosing {
+            g.text("Mac    File / Import PDF…", 24., 876., 16., FONT, 75);
+            g.text(
+                "Scribe    Copy a PDF to folio/import",
+                24.,
+                909.,
+                16.,
+                FONT,
+                75,
+            );
+        }
+        if supports {
+            self.selection_footer()
+        }
+    }
+}
+impl App {
+    fn visible_lines(g: &Board, e: &Entry) -> Vec<String> {
+        // Bound layout cost even for large vault notes. Only the viewport
+        // around the caret is wrapped. The original UTF-8 buffer stays intact.
+        let start = e.text.ceil_char_boundary(e.cursor.saturating_sub(4096));
+        let end = e
+            .text
+            .floor_char_boundary((e.cursor + 4096).min(e.text.len()));
+        let left = &e.text[start..e.cursor];
+        let right = &e.text[e.cursor..end];
+        let (text, mut bars) = if e.mode == "dav-pass" {
+            (
+                format!(
+                    "{}|{}",
+                    "•".repeat(left.chars().count()),
+                    "•".repeat(right.chars().count())
+                ),
+                0,
+            )
+        } else {
+            (format!("{left}|{right}"), left.matches('|').count())
+        };
+        let lines = g.wrap(&text, 673., 19., FONT);
+        let cur = lines
+            .iter()
+            .position(|line| {
+                let n = line.matches('|').count();
+                if n > bars {
+                    true
+                } else {
+                    bars -= n;
+                    false
+                }
+            })
+            .unwrap_or(0);
+        let count = if e.mode.starts_with("dav-") { 8 } else { 16 };
+        let start = cur
+            .saturating_sub(count - 4)
+            .min(lines.len().saturating_sub(count));
+        lines.into_iter().skip(start).take(count).collect()
+    }
+
+    pub fn type_rows(&mut self) -> bool {
+        if self.menu == "reader" {
+            return false;
+        }
+        if self.entry.mode == "md" {
+            return self.md_partial();
+        }
+        let Some((shift, previous)) = self.entry.frame.as_ref() else {
+            return false;
+        };
+        if !self.msg.is_empty() {
+            return false;
+        }
+        let lines = Self::visible_lines(&self.board, &self.entry);
+        let mut top = usize::MAX;
+        let mut bottom = 0;
+        for i in 0..lines.len().max(previous.len()) {
+            if lines.get(i) != previous.get(i) {
+                top = top.min(i);
+                bottom = i + 1;
+            }
+        }
+        if bottom > 0 {
+            // Exact physical boundaries prevent antialiasing a seam between rows.
+            let y = ((101. + 29. * top as f32) * K).floor() / K;
+            let y2 = ((101. + 29. * bottom as f32) * K).floor() / K;
+            let r = a(24., y, 696., y2 - y);
+            self.board.fill(r, BG);
+            for (i, line) in lines.iter().enumerate().take(bottom).skip(top) {
+                self.board
+                    .text(line, 34., 122. + 29. * i as f32, 19., FONT, BLACK);
+            }
+            self.board.publish_region(r, 2);
+        }
+        if *shift != self.entry.shift {
+            Self::letter_keys(&mut self.board, self.entry.shift, true);
+            self.board.publish_region(a(16., 670., 712., 234.), 2);
+        }
+        self.entry.frame = Some((self.entry.shift, lines));
+        true
+    }
+
+    pub(crate) fn letter_keys(g: &mut Board, shifted: bool, redraw: bool) {
+        if redraw {
+            g.hits.retain(|(rect, cmd)| {
+                !(cmd.starts_with("char:") && (660.0..916.0).contains(&rect.y))
+            });
+        }
+        for (i, line) in KEYS.iter().enumerate() {
+            let y = 692. + 64. * i as f32;
+            for (j, c) in line.chars().enumerate() {
+                let x = 372. + (j as f32 - (line.len() - 1) as f32 / 2.) * 72.;
+                if redraw {
+                    g.fill(a(x - 22., y - 18., 44., 36.), BG);
+                } else {
+                    g.round(a(x - 32., y - 27., 64., 54.), 9., 100, 1.);
+                }
+                let ch = if shifted { shift(c) } else { c };
+                g.center(&ch.to_string(), x, y + 8., 21., FONT, BLACK);
+                g.hit(a(x - 35., y - 31., 70., 62.), format!("char:{ch}"));
+            }
+        }
+    }
+    fn keyboard(&mut self) {
+        let reset = self.reset_form();
+        if reset {
+            self.reset_header();
+        }
+        let g = &mut self.board;
+        let e = &self.entry;
+        if !reset {
+            g.button("x", 38., 38., 24., BLACK, "close");
+            let t = g.fit(&e.title, 455., 21., BOLD);
+            g.text(&t, 78., 45., 21., BOLD, BLACK);
+            g.round(a(611., 16., 108., 44.), 11., BLACK, 0.);
+            g.center("Done", 665., 44., 17., BOLD, 255);
+            g.hit(a(610., 8., 117., 55.), "done");
+            g.fill(a(0., 75., 744., 1.), 160);
+            if e.mode.starts_with("dav-") {
+                let hint = match e.mode.as_str() {
+                    "dav-url" => "Enter a Worker hostname to add https:// and /dav/ automatically.",
+                    "dav-pass" => "Use the Worker’s app password. Tap × to cancel.",
+                    _ => "The default username is folio.",
+                };
+                g.text(hint, 35., 375., 17., FONT, 70);
+                for (i, line) in [":/.-_@+=!?", "%&*#~$()[]"].iter().enumerate() {
+                    for (j, ch) in line.chars().enumerate() {
+                        let x = 48. + 72. * j as f32;
+                        let y = 454. + 62. * i as f32;
+                        g.round(a(x - 31., y - 26., 62., 52.), 9., 120, 1.);
+                        g.center(&ch.to_string(), x, y + 7., 21., FONT, BLACK);
+                        g.hit(a(x - 34., y - 29., 68., 58.), format!("char:{ch}"));
+                    }
+                }
+            }
+        }
+        let lines = if reset {
+            vec![]
+        } else {
+            Self::visible_lines(g, e)
+        };
+        for (i, line) in lines.iter().enumerate() {
+            g.text(line, 34., 122. + 29. * i as f32, 19., FONT, BLACK);
+        }
+        for (i, (label, key)) in [
+            ("Start", "home"),
+            ("←", "left"),
+            ("→", "right"),
+            ("End", "end"),
+            ("Clear", "clear"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let x = 75. + 148. * i as f32;
+            match *key {
+                "left" => g.icon("arrow-left", x, 615., 20., BLACK),
+                "right" => g.icon("arrow-right", x, 615., 20., BLACK),
+                _ => g.center(label, x, 621., 17., FONT, 45),
+            }
+            g.hit(a(x - 68., 585., 136., 56.), *key);
+        }
+        g.fill(a(0., 648., 744., 1.), 150);
+        Self::letter_keys(g, e.shift, false);
+        for (x, w, k, cmd) in [
+            (13., 99., "Shift", "shift"),
+            (120., 84., "-", "char:-"),
+            (212., 219., "Space", "space"),
+            (439., 129., "Delete", "del"),
+            if reset {
+                (576., 155., "Cancel", "close")
+            } else {
+                (576., 155., "Return", "return")
+            },
+        ] {
+            g.round(a(x, 922., w, 55.), 9., 80, 1.);
+            g.center(k, x + w / 2., 957., 17., FONT, BLACK);
+            g.hit(a(x, 918., w, 63.), cmd)
+        }
+        self.entry.frame = (!reset && self.msg.is_empty()).then_some((e.shift, lines));
+    }
+}
+pub fn shift(c: char) -> char {
+    let base = "1234567890-=,./;[]'";
+    if let Some(i) = base.find(c) {
+        "!@#$%^&*()_+<>?:{}\"".chars().nth(i).unwrap_or(c)
+    } else {
+        c.to_ascii_uppercase()
+    }
+}
