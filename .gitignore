@@ -1,0 +1,28 @@
+# Builds and local dependencies
+/target/
+/build/
+/dist/
+node_modules/
+.wrangler/
+__pycache__/
+*.pyc
+*.app/
+*.zip
+.DS_Store
+
+# Local settings, notebooks, generated launchers and sync state
+.env*
+.dev.vars*
+folio.json
+/Folio-data/
+/folio/
+/documents/
+/books/
+/notes/
+/trash/
+/import/
+/PDFs/
+/review/
+/history/
+/native-v2/
+*.log
