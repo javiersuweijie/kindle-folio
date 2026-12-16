@@ -1,0 +1,25 @@
+{
+  "name": "folio-mcp",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --local",
+    "bundle": "wrangler deploy --dry-run --outdir dist",
+    "check": "npm run bundle",
+    "test": "npm run bundle && node --test test/*.test.js",
+    "deploy": "wrangler deploy",
+    "upload": "node scripts/upload.js"
+  },
+  "dependencies": {
+    "@cloudflare/workers-oauth-provider": "1.4.2",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@resvg/resvg-wasm": "2.6.2",
+    "pdf-lib": "1.17.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "miniflare": "4.20260730.0",
+    "wrangler": "4.173.1"
+  }
+}

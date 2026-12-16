@@ -1,0 +1,20 @@
+name = "folio-mcp"
+main = "src/index.js"
+compatibility_date = "2026-06-01"
+compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
+workers_dev = true
+preview_urls = false
+
+[vars]
+ALLOW_WRITES = "false"
+
+[[r2_buckets]]
+binding = "NOTES"
+bucket_name = "folio-notes"
+
+# Wrangler provisions a new namespace on first deploy. Never reuse a vault or another app's KV.
+[[kv_namespaces]]
+binding = "OAUTH_KV"
+
+[observability]
+enabled = false
