@@ -1,0 +1,12 @@
+name = "folio-updates"
+main = "src/index.js"
+compatibility_date = "2026-06-01"
+workers_dev = true
+preview_urls = false
+
+[[r2_buckets]]
+binding = "RELEASES"
+bucket_name = "folio-releases"
+
+[observability]
+enabled = false

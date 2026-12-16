@@ -26,6 +26,7 @@ mod selection;
 mod store;
 mod trash;
 mod ui;
+mod updates;
 mod vault;
 use app::*;
 use model::*;
@@ -64,7 +65,6 @@ pub(crate) fn file_lock(name: &str) -> R<fs::File> {
 }
 // On the Scribe, reserve room for the OS and local saves during imports and sync.
 // This check intentionally covers remote conflict and history copies as well.
-#[cfg(feature = "kindle")]
 fn reserve_storage(size: u64) -> R<()> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(root().as_os_str().as_bytes())?;
@@ -77,8 +77,11 @@ fn reserve_storage(size: u64) -> R<()> {
         info.assume_init()
     };
     let available = (data.f_bavail as u64).saturating_mul(data.f_frsize as u64);
+    check_storage(available, size)
+}
+fn check_storage(available: u64, size: u64) -> R<()> {
     if available < size.saturating_add(64 * 1024 * 1024) {
-        return Err("Low storage · Free space before syncing".into());
+        return Err("Low storage · Free more space to continue".into());
     }
     Ok(())
 }
@@ -101,7 +104,8 @@ fn put(p: &Path, b: &[u8]) -> R<()> {
         .open(&tmp)?;
     let result = (|| -> std::io::Result<()> {
         file.write_all(b)?;
-        if p.ends_with("folio.json")
+        if p.starts_with(root().join("updates"))
+            || p.ends_with("folio.json")
             || p.ends_with("trash-v1.json")
             || p.ends_with("archive.json")
             || p.ends_with("folio-vault-generation.json")
@@ -414,6 +418,13 @@ fn run() -> R<()> {
     if args.get(1).is_some_and(|a| a == "--worker") {
         return store::worker(&args[2..]);
     }
+    if args.get(1).is_some_and(|a| a == "--update") {
+        return updates::job(&args[2..]);
+    }
+    #[cfg(not(feature = "kindle"))]
+    if args.len() == 1 && std::env::var_os("FOLIO_PANEL").is_some() {
+        updates::desktop()?
+    }
     panel::init()?;
     #[cfg(feature = "kindle")]
     if args.get(1).is_some_and(|a| a == "--device") {
@@ -439,7 +450,12 @@ fn run() -> R<()> {
             eprintln!("{e}");
         }
     }
-    app.finish()
+    let result = app.finish();
+    #[cfg(not(feature = "kindle"))]
+    if panel::live() {
+        updates::complete(result.is_ok(), &std::env::current_exe()?)
+    }
+    result
 }
 impl App {
     pub fn input(&mut self, s: &str) -> R<()> {
@@ -489,7 +505,7 @@ impl App {
             "shot" => self.board.pix.save_png(&s[5..])?,
             "state" => println!(
                 "{}",
-                json!({"title":self.b().title,"vault":self.vault.dir,"mdPage":self.vault.reader.page+1,"mdPages":self.vault.reader.pages.len(),"mdFile":if self.entry.mode=="md"{&self.entry.title}else{""},"mdCursor":self.entry.cursor,"page":self.b().pos+1,"pages":self.b().pages.len(),"items":self.b().items().len(),"web":self.pdf.as_ref().map(|p|&p.web),"links":self.pdf.as_ref().map(|p|&p.links),"menu":self.menu,"selected":self.library.selected.len(),"confirm":self.library.confirm,"pending":self.library.bin.outbox.len(),"status":self.msg,"lasso":self.lasso.bounds(),"lassoPanel":self.lasso.panel(self.view),"bookId":self.b().id,"dx":self.view.dx,"dy":self.view.dy,"zoom":self.view.z,"back":self.back.len()})
+                json!({"engine":updates::ENGINE,"title":self.b().title,"vault":self.vault.dir,"mdPage":self.vault.reader.page+1,"mdPages":self.vault.reader.pages.len(),"mdFile":if self.entry.mode=="md"{&self.entry.title}else{""},"mdCursor":self.entry.cursor,"page":self.b().pos+1,"pages":self.b().pages.len(),"items":self.b().items().len(),"web":self.pdf.as_ref().map(|p|&p.web),"links":self.pdf.as_ref().map(|p|&p.links),"menu":self.menu,"selected":self.library.selected.len(),"confirm":self.library.confirm,"pending":self.library.bin.outbox.len(),"status":self.msg,"lasso":self.lasso.bounds(),"lassoPanel":self.lasso.panel(self.view),"bookId":self.b().id,"dx":self.view.dx,"dy":self.view.dy,"zoom":self.view.z,"back":self.back.len()})
             ),
             _ => {}
         }

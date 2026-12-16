@@ -33,7 +33,7 @@ Always close Folio and wait for the native screen before connecting USB.
 - **Ghosting or clock overlay** — Use **… → Refresh**. If Home reacts to touches, stop using Folio. Save `folio/folio-v2.log` before relaunching.
 - **Compatibility mode** — Create an empty file named `folio/ui-suspension-off` over USB to keep the native UI running. Framebuffer monitoring stays on. For pen issues, try `folio/pen-mode-off`. Remove either file to revert that setting.
 - **Frozen screen** — Wait about 45 seconds for recovery. If the Kindle remains unresponsive, hold Power for about 40 seconds, release it and let the Kindle restart. Recent changes may be lost.
-- **Uninstall** — Close Folio, back up the library, then remove `documents/Folio 2.sh` and `folio/native-v2/` only. Keep the rest of `folio/`. This leaves cloud data untouched.
+- **Uninstall** — Close Folio, back up the library, then remove `documents/Folio 2.sh` and `folio/native-v2/`. To clear downloaded software, move `folio/updates/` aside and keep a copy of its public trust.json. Keep the rest of `folio/`. This leaves cloud data untouched.
 - **Roll back** — Reinstall your saved launcher. Keep sync off until you verify library compatibility. Using an older client with a vault that has been reset can bring back deleted files.
 
 ## Mac

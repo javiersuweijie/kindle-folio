@@ -587,7 +587,7 @@ pub fn emergency() -> i32 {
 const LIMITS: (u64, u64, u64) = (40_000, 15_000, 250);
 #[cfg(test)]
 const LIMITS: (u64, u64, u64) = (950, 650, 25);
-fn supervise(watcher: &mut Watcher) -> i32 {
+fn supervise(watcher: &mut Watcher, editor_path: &Path) -> i32 {
     let state = power();
     // Give invalid / unsupported watcher invocations a chance to exit.
     thread::sleep(ms(80));
@@ -610,7 +610,7 @@ fn supervise(watcher: &mut Watcher) -> i32 {
     if state.is_some() && !mark("can-probe") {
         return 1;
     }
-    let mut cmd = Command::new(APP);
+    let mut cmd = Command::new(editor_path);
     cmd.arg("--device");
     let Ok(mut editor) = spawn(cmd) else {
         eprintln!("Editor: spawn failed");
@@ -790,7 +790,16 @@ pub fn run() -> i32 {
     if !setup() || has("owned") || !mark("armed") {
         return 1;
     }
-    let code = supervise(&mut Watcher::start());
+    #[cfg(test)]
+    let editor = PathBuf::from(APP);
+    #[cfg(not(test))]
+    let editor = crate::updates::select().unwrap_or_else(|| PathBuf::from(APP));
+    let code = supervise(&mut Watcher::start(), &editor);
+    #[cfg(not(test))]
+    crate::updates::complete(
+        code == 0 && !read("alive").is_empty() && !has("owned") && !has("pen-on"),
+        &editor,
+    );
     if !has("owned") && !has("pen-on") {
         clear("armed");
     }

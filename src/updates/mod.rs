@@ -1,0 +1,654 @@
+// Format 1 only swaps the editor. The USB / AppKit bootstrap, supervisor and
+// vault schema are fixed. A future incompatible release requires a new bootstrap.
+use super::*;
+use serde::{Deserialize, Serialize};
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+mod screen;
+pub use screen::Screen;
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const ENGINE: &str = concat!("folio-engine/", env!("CARGO_PKG_VERSION"), "/schema1");
+const LIMIT: u64 = 48 * 1024 * 1024;
+const PLATFORM: &str = if cfg!(feature = "kindle") {
+    "kindle"
+} else {
+    "macos"
+};
+fn dir() -> PathBuf {
+    root().join("updates")
+}
+fn path(file: &str) -> PathBuf {
+    dir().join(file)
+}
+fn slot_path(name: &str) -> PathBuf {
+    debug_assert!(matches!(name, "a" | "b"));
+    path(if name == "a" { "slot-a" } else { "slot-b" })
+}
+fn log(msg: &str) {
+    if let Ok(mut f) = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path("update.log"))
+    {
+        let _ = writeln!(f, "{} {msg}", stamp());
+    }
+}
+fn read<T: serde::de::DeserializeOwned>(file: &Path) -> R<T> {
+    if !fs::symlink_metadata(file)?.is_file() || fs::metadata(file)?.len() > 16384 {
+        return Err("Invalid update metadata".into());
+    }
+    Ok(serde_json::from_slice(&fs::read(file)?)?)
+}
+fn save(file: &Path, data: &impl Serialize) -> R<()> {
+    put(file, &serde_json::to_vec(data)?)?;
+    fs::File::open(file.parent().ok_or("Missing update folder")?)?.sync_all()?;
+    Ok(())
+}
+fn lock() -> R<fs::File> {
+    fs::create_dir_all(dir())?;
+    if !fs::symlink_metadata(dir())?.is_dir() {
+        return Err("Invalid updates directory".into());
+    }
+    let f = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path(".lock"))?;
+    f.try_lock()
+        .map_err(|_| "An update is already in progress")?;
+    Ok(f)
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Trust {
+    origin: String,
+    public_key: String,
+    mcp_origin: Option<String>,
+}
+fn trust() -> R<Trust> {
+    let t: Trust =
+        read(&path("trust.json")).map_err(|_| "Add updates/trust.json to set up updates")?;
+    let url = url::Url::parse(&t.origin)?;
+    let local = cfg!(all(target_os = "linux", not(feature = "kindle")))
+        && url.scheme() == "http"
+        && url.host_str() == Some("127.0.0.1");
+    if !(local || url.scheme() == "https")
+        || url.origin().ascii_serialization() != t.origin
+        || STANDARD.decode(&t.public_key)?.len() != 32
+    {
+        return Err("Check the update origin and public key".into());
+    }
+    Ok(t)
+}
+#[derive(Serialize, Deserialize, Clone)]
+struct Envelope {
+    payload: String,
+    signature: String,
+}
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct Release {
+    version: String,
+    build: u64,
+    platform: String,
+    channel: String,
+    size: u64,
+    sha256: String,
+    minimum_launcher: u32,
+    minimum_sync_protocol: u32,
+    data_schema: u32,
+    rollback_compatible: bool,
+    changes: Vec<String>,
+}
+fn build(v: &str) -> Option<u64> {
+    fn n(s: &str) -> Option<u64> {
+        let i = s.parse::<u64>().ok()?;
+        (i < 1000 && i.to_string() == s).then_some(i)
+    }
+    let (version, beta) = if let Some((v, b)) = v.split_once("-beta.") {
+        (v, n(b)?)
+    } else {
+        (v, 1000)
+    };
+    let mut nums = version.split('.');
+    let a = n(nums.next()?)?;
+    let b = n(nums.next()?)?;
+    let c = n(nums.next()?)?;
+    (nums.next().is_none() && beta > 0).then_some(((a * 1000 + b) * 1000 + c) * 1000 + beta)
+}
+impl Envelope {
+    fn verify(&self, trust: &Trust) -> R<Release> {
+        ring::signature::UnparsedPublicKey::new(
+            &ring::signature::ED25519,
+            STANDARD.decode(&trust.public_key)?,
+        )
+        .verify(self.payload.as_bytes(), &STANDARD.decode(&self.signature)?)
+        .map_err(|_| "Release signature rejected")?;
+        let r: Release = serde_json::from_str(&self.payload)?;
+        if r.platform != PLATFORM
+            || build(&r.version) != Some(r.build)
+            || r.channel
+                != if r.version.contains('-') {
+                    "beta"
+                } else {
+                    "stable"
+                }
+            || !(8193..=LIMIT).contains(&r.size)
+            || r.sha256.len() != 64
+            || !r.sha256.bytes().all(|c| c.is_ascii_hexdigit())
+            || r.changes.len() > 5
+            || r.changes
+                .iter()
+                .any(|s| s.len() > 120 || s.chars().any(char::is_control))
+        {
+            return Err("Invalid release or wrong device".into());
+        }
+        if r.minimum_launcher > 1
+            || r.minimum_sync_protocol > 1
+            || r.data_schema != 1
+            || !r.rollback_compatible
+        {
+            return Err("Incompatible release · back up and update manually".into());
+        }
+        Ok(r)
+    }
+}
+#[derive(Serialize, Deserialize, Default, Clone)]
+#[serde(default)]
+struct State {
+    // Empty slot = the immutable engine embedded in the launcher.
+    active: String,
+    previous: Option<String>,
+    pending: Option<String>,
+    trial: Option<String>,
+    base: String,
+    highest: u64,
+    notice: String,
+}
+impl State {
+    fn load() -> R<Self> {
+        let s: Self = if path("active.json").try_exists()? {
+            read(&path("active.json"))?
+        } else {
+            Self::default()
+        };
+        if std::iter::once(&s.active)
+            .chain(s.previous.iter())
+            .chain(s.pending.iter())
+            .chain(s.trial.iter())
+            .any(|x| !matches!(x.as_str(), "" | "a" | "b"))
+        {
+            return Err("Invalid slot state".into());
+        }
+        Ok(s)
+    }
+    fn store(&self) -> R<()> {
+        save(&path("active.json"), self)
+    }
+    fn bundled_version(&self) -> &str {
+        if self.base.is_empty() {
+            VERSION
+        } else {
+            &self.base
+        }
+    }
+    fn name(&self, slot: &str) -> Option<String> {
+        if slot.is_empty() {
+            Some(self.bundled_version().to_owned())
+        } else {
+            Some(manifest(slot).ok()?.version)
+        }
+    }
+}
+#[derive(Deserialize, Serialize, Default)]
+#[serde(default)]
+struct Prefs {
+    manual: bool,
+    beta: bool,
+    last: u64,
+    skipped: String,
+    checked: u64,
+    notice: String,
+}
+impl Prefs {
+    fn load() -> R<Self> {
+        if path("settings.json").try_exists()? {
+            read(&path("settings.json"))
+        } else {
+            Ok(Self::default())
+        }
+    }
+    fn store(&self) -> R<()> {
+        save(&path("settings.json"), self)
+    }
+    fn channel(&self) -> &'static str {
+        if self.beta {
+            "beta"
+        } else {
+            "stable"
+        }
+    }
+}
+fn manifest(slot: &str) -> R<Release> {
+    read::<Envelope>(&slot_path(slot).join("release.json"))?.verify(&trust()?)
+}
+fn verify_binary(file: &Path, r: &Release) -> R<()> {
+    let meta = fs::symlink_metadata(file)?;
+    if !meta.is_file() || meta.len() != r.size || pdfsync::digest(file)? != r.sha256 {
+        return Err("Update file incomplete or damaged".into());
+    }
+    let mut h = [0; 20];
+    fs::File::open(file)?.read_exact(&mut h)?;
+    let good = if cfg!(feature = "kindle") {
+        &h[..6] == b"\x7fELF\x01\x01" && h[18..] == [40, 0]
+    } else if cfg!(target_os = "macos") {
+        h[..8] == [207, 250, 237, 254, 12, 0, 0, 1]
+    } else {
+        &h[..4] == b"\x7fELF"
+    };
+    if !good {
+        return Err("Wrong update architecture".into());
+    }
+    Ok(())
+}
+fn verified(slot: &str) -> R<Option<PathBuf>> {
+    if slot.is_empty() {
+        return Ok(None);
+    }
+    let folder = slot_path(slot);
+    if !fs::symlink_metadata(&folder)?.is_dir() {
+        return Err("Invalid slot".into());
+    }
+    let file = folder.join("folio");
+    verify_binary(&file, &manifest(slot)?)?;
+    Ok(Some(file))
+}
+
+fn battery(level: Option<u8>) -> R<()> {
+    match level {
+        Some(30..=100) => Ok(()),
+        Some(0..=29) => Err("Charge to at least 30% before updating".into()),
+        _ => Err("Cannot check battery · update postponed".into()),
+    }
+}
+fn power() -> R<()> {
+    if !cfg!(feature = "kindle") {
+        return Ok(());
+    }
+    let mut level = None;
+    for p in [
+        "/sys/class/power_supply/battery/capacity",
+        "/sys/class/power_supply/bq27541-0/capacity",
+        "/sys/class/power_supply/bq27xxx-battery.0/capacity",
+        "/sys/class/power_supply/BAT0/capacity",
+    ] {
+        level = fs::read_to_string(p)
+            .ok()
+            .and_then(|t| t.trim().parse().ok());
+        if level.is_some() {
+            break;
+        }
+    }
+    if level.is_none() {
+        use std::process::Stdio;
+        if let Ok(mut cmd) = Command::new("lipc-get-prop")
+            .args(["com.lab126.powerd", "battLevel"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            let started = Instant::now();
+            loop {
+                if let Ok(Some(status)) = cmd.try_wait() {
+                    if status.success() {
+                        let mut value = String::new();
+                        if let Some(out) = cmd.stdout.take() {
+                            let _ = out.take(16).read_to_string(&mut value);
+                        }
+                        level = value.trim().parse().ok();
+                    }
+                    break;
+                }
+                if started.elapsed() > Duration::from_millis(900) {
+                    let _ = cmd.kill();
+                    let _ = cmd.wait();
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+    battery(level)
+}
+
+// Only the original bootstrap selects a candidate. A trial has to render,
+// stay responsive, and finish a clean session before it replaces active.
+fn choose() -> R<Option<PathBuf>> {
+    if !dir().is_dir() {
+        return Ok(None);
+    }
+    let _lock = lock()?;
+    let mut s = State::load()?;
+    if !s.base.is_empty() && s.base != VERSION {
+        // A newer full USB launcher or Mac bundle always wins over local slots.
+        s = State {
+            base: VERSION.into(),
+            notice: "New bundled editor installed".into(),
+            ..Default::default()
+        };
+        s.store()?;
+    }
+    let force = root().join("force-rollback");
+    if force.try_exists()? {
+        if s.trial.is_none() && s.pending.is_none() {
+            s.active = s.previous.take().unwrap_or_default();
+        }
+        s.pending = None;
+        s.trial = None;
+        s.notice = "USB recovery · using previous editor".into();
+        s.store()?;
+        let _ = fs::remove_file(force);
+    } else if s.trial.take().is_some() {
+        s.notice = "Interrupted trial · restored previous editor".into();
+        s.store()?;
+    } else if let Some(pending) = s.pending.clone() {
+        if s.previous.as_ref() != Some(&pending) && power().is_err() {
+            s.notice = "Charge to 30% or check battery · install postponed".into();
+            s.store()?;
+        } else if let Ok(file) = verified(&pending) {
+            s.trial = s.pending.take();
+            s.store()?;
+            log("Trial started");
+            return Ok(file);
+        } else {
+            s.pending = None;
+            s.notice = "Update damaged · kept current editor".into();
+            s.store()?;
+        }
+    }
+    if let Ok(file) = verified(&s.active) {
+        return Ok(file);
+    }
+    s.active = s
+        .previous
+        .take()
+        .filter(|p| verified(p).is_ok())
+        .unwrap_or_default();
+    s.notice = "Editor verification failed · restored safe copy".into();
+    s.store()?;
+    verified(&s.active)
+}
+pub fn select() -> Option<PathBuf> {
+    choose().unwrap_or_else(|e| {
+        log(&format!("Bundled fallback: {e}"));
+        None
+    })
+}
+pub fn complete(ok: bool, ran: &Path) {
+    if !dir().is_dir() {
+        return;
+    }
+    let result = (|| -> R<()> {
+        let _lock = lock()?;
+        let mut s = State::load()?;
+        if let Some(slot) = s.trial.take() {
+            let selected = if slot.is_empty() {
+                !ran.ends_with("slot-a/folio") && !ran.ends_with("slot-b/folio")
+            } else {
+                ran == slot_path(&slot).join("folio")
+            };
+            if ok && selected {
+                s.previous = Some(std::mem::replace(&mut s.active, slot));
+                s.notice = "Editor confirmed after a clean session".into();
+            } else {
+                s.notice = "Trial failed · restored previous editor".into();
+            }
+            s.store()?;
+            log(&s.notice);
+        }
+        Ok(())
+    })();
+    if let Err(e) = result {
+        log(&format!("Confirmation deferred: {e}"))
+    }
+}
+
+fn latest(p: &Prefs) -> R<(Envelope, Release)> {
+    let env: Envelope = read(&path("latest.json"))?;
+    let r = env.verify(&trust()?)?;
+    if r.channel != p.channel() {
+        return Err("Check the selected channel first".into());
+    }
+    Ok((env, r))
+}
+fn get(t: &Trust, route: &str) -> R<ureq::Response> {
+    let url = format!("{}/v1/{route}", t.origin);
+    let res = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(8))
+        .timeout(Duration::from_secs(if route.starts_with("latest") {
+            15
+        } else {
+            150
+        }))
+        .redirects(0)
+        .build()
+        .get(&url)
+        .set("Accept-Encoding", "identity")
+        .call()
+        .map_err(|e| match e {
+            ureq::Error::Status(404, _) => "No release published for this channel",
+            _ => "Update service unavailable · check Wi-Fi and clock",
+        })?;
+    if res.status() != 200 {
+        return Err("Unexpected update server response".into());
+    }
+    Ok(res)
+}
+fn check(p: &mut Prefs) -> R<String> {
+    let t = trust()?;
+    let mut data = Vec::new();
+    get(&t, &format!("latest/{PLATFORM}?channel={}", p.channel()))?
+        .into_reader()
+        .take(16385)
+        .read_to_end(&mut data)?;
+    if data.len() > 16384 {
+        return Err("Oversized release manifest".into());
+    }
+    let env: Envelope = serde_json::from_slice(&data)?;
+    let r = env.verify(&t)?;
+    if r.channel != p.channel() {
+        return Err("Release channel mismatch".into());
+    }
+    let state = State::load()?;
+    if r.build < state.highest && r.build > build(VERSION).unwrap_or(0) {
+        return Err("Stale update rejected".into());
+    }
+    save(&path("latest.json"), &env)?;
+    p.checked = stamp();
+    p.last = p.checked;
+    Ok(if r.build <= build(VERSION).unwrap_or(0) {
+        "Your editor is up to date".into()
+    } else if r.version == p.skipped {
+        "You skipped this release".into()
+    } else {
+        format!("Version {} available", r.version)
+    })
+}
+fn stage(p: &Prefs, expected: &str) -> R<String> {
+    let mut s = State::load()?;
+    let (env, r) = latest(p)?;
+    if r.sha256 != expected
+        || r.build <= build(VERSION).unwrap_or(0)
+        || r.build < s.highest
+        || s.pending.is_some()
+        || s.trial.is_some()
+        || r.version == p.skipped
+    {
+        return Err("Release changed · check again".into());
+    }
+    power()?;
+    reserve_storage(r.size)?;
+    let next = if s.active == "a" { "b" } else { "a" };
+    let dest = slot_path(next);
+    fs::create_dir_all(&dest)?;
+    if !fs::symlink_metadata(&dest)?.is_dir() {
+        return Err("Invalid slot folder".into());
+    }
+    let tmp = dest.join("download.partial");
+    if tmp.try_exists()? {
+        fs::remove_file(&tmp)?
+    }
+    let result = (|| -> R<()> {
+        let res = get(&trust()?, &format!("download/{PLATFORM}/{}", r.version))?;
+        if res
+            .header("Content-Length")
+            .and_then(|n| n.parse().ok())
+            .is_some_and(|n: u64| n != r.size)
+        {
+            return Err("Wrong download size".into());
+        }
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .mode(0o755)
+            .create_new(true)
+            .open(&tmp)?;
+        let mut source = res.into_reader().take(r.size + 1);
+        if std::io::copy(&mut source, &mut file)? != r.size {
+            return Err("Download interrupted".into());
+        }
+        file.sync_all()?;
+        drop(file);
+        verify_binary(&tmp, &r)?;
+        power()?;
+        // Retire the previous fallback only once the entire candidate has verified.
+        if s.previous.as_deref() == Some(next) {
+            s.previous = None;
+            s.store()?
+        }
+        fs::rename(&tmp, dest.join("folio"))?;
+        save(&dest.join("release.json"), &env)?;
+        verified(next)?;
+        s.highest = s.highest.max(r.build);
+        if s.base.is_empty() {
+            s.base = VERSION.into()
+        }
+        s.pending = Some(next.into());
+        s.notice = "Verified · close Folio and reopen to try it".into();
+        s.store()
+    })();
+    let _ = fs::remove_file(tmp);
+    result?;
+    Ok(s.notice)
+}
+pub fn job(args: &[String]) -> R<()> {
+    let _lock = lock()?;
+    let mut p = Prefs::load()?;
+    let result = match args.first().map(String::as_str) {
+        Some("health") => return services(),
+        Some("check") => {
+            p.last = stamp();
+            p.store()?;
+            check(&mut p)
+        }
+        Some("download") => stage(&p, args.get(1).ok_or("Select a release first")?),
+        _ => return Err("Unknown update job".into()),
+    };
+    p.notice = match &result {
+        Ok(s) => s.clone(),
+        Err(e) => format!("Update failed · {e}"),
+    };
+    log(&p.notice);
+    p.store()?;
+    result.map(|_| ())
+}
+#[cfg(not(feature = "kindle"))]
+pub fn desktop() -> R<()> {
+    use std::os::unix::process::CommandExt;
+    if let Some(file) = select() {
+        let error = Command::new(file).arg("--slot").exec();
+        complete(false, Path::new(""));
+        log(&format!("Could not open editor: {error}"));
+    }
+    Ok(())
+}
+
+fn services() -> R<()> {
+    let cfg = jsonfile(&root().join("folio.json")).unwrap_or_default();
+    let sync = if cfg["webdav"]["enabled"] == true {
+        dav::capabilities(&cfg["webdav"]).unwrap_or("Check connection")
+    } else {
+        "Sync off"
+    };
+    let mut mcp = "Optional · not configured";
+    let mut updates = "Setup required";
+    if let Ok(t) = trust() {
+        let mut p = Prefs::load()?;
+        updates = if check(&mut p).is_ok() {
+            p.last = p.checked;
+            p.notice.clear();
+            p.store()?;
+            "Signature verified"
+        } else {
+            "No verified release"
+        };
+        if let Some(origin) = t.mcp_origin {
+            mcp = if discovery(&origin).is_ok() {
+                "OAuth discovered"
+            } else {
+                "Check address"
+            };
+        }
+    }
+    save(
+        &path("health.json"),
+        &json!({"sync":sync,"mcp":mcp,"updates":updates,"checked":stamp()}),
+    )
+}
+fn discovery(origin: &str) -> R<()> {
+    let url = url::Url::parse(origin)?;
+    if url.scheme() != "https" || url.origin().ascii_serialization() != origin {
+        return Err("Check MCP origin".into());
+    }
+    let response = client()
+        .get(&format!(
+            "{origin}/.well-known/oauth-protected-resource/mcp"
+        ))
+        .timeout(Duration::from_secs(10))
+        .call()
+        .map_err(network)?;
+    let data: Value = serde_json::from_reader(response.into_reader().take(16384))?;
+    if data["resource"] != format!("{origin}/mcp") {
+        return Err("MCP discovery failed".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn version_order() {
+        assert!(build("0.10.0") > build("0.10.0-beta.999"));
+        assert!(build("1.0.0-beta.1") > build("0.999.999"));
+        for v in [
+            "v1.2.3",
+            "9.8",
+            "0.9.0-beta.0",
+            "01.1.1",
+            "0.1.1/../bad",
+            "1.0.0-rc.1",
+        ] {
+            assert!(build(v).is_none())
+        }
+    }
+    #[test]
+    fn scribe_charge_and_save_reserve() {
+        assert!(battery(None).is_err());
+        assert!(battery(Some(29)).is_err());
+        assert!(battery(Some(101)).is_err());
+        assert!(battery(Some(30)).is_ok());
+        assert!(check_storage(83 * 1024 * 1024, 20 * 1024 * 1024).is_err());
+        assert!(check_storage(84 * 1024 * 1024, 20 * 1024 * 1024).is_ok());
+    }
+}

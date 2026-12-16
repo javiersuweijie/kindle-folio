@@ -1,0 +1,2 @@
+Check for signed updates from Sync & services.
+Try a new editor and return to the previous version if startup fails.

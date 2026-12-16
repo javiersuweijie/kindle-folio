@@ -49,7 +49,7 @@ restore() {
 trap restore EXIT
 trap 'exit 1' INT HUP TERM
 exec >"$FOLIO_ROOT/folio-v2.log" 2>&1
-echo "Folio Kindle 0.9.0 start $(date)"
+echo "Folio Kindle 0.10.0 start $(date)"
 if pgrep -f '[r]eader.lua' >/dev/null 2>&1;then echo 'Close KOReader first';exit 1;fi
 if [ -s /tmp/grimoire.launcher.pid ];then
     other=$(cat /tmp/grimoire.launcher.pid)

@@ -26,3 +26,9 @@ folio.json
 /history/
 /native-v2/
 *.log
+
+# Personal release publisher and local device state
+*.pem
+**/trust.json
+/updates/
+/release-out/

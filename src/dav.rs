@@ -578,3 +578,27 @@ pub fn reset_shared(cfg: &Value, prior: &str) -> R<String> {
     }
     Err("R2 cleanup pending · sync again later".into())
 }
+
+// Only query the collection properties. Never exchange notes or the trash journal here.
+pub(super) fn capabilities(cfg: &Value) -> R<&'static str> {
+    let dav = connect(cfg)?;
+    let response = dav
+        .req("PROPFIND", "")
+        .set("Depth", "0")
+        .set("Content-Type", "application/xml")
+        .timeout(Duration::from_secs(12))
+        .send_string(r#"<propfind xmlns="DAV:"><prop><resourcetype/></prop></propfind>"#)
+        .map_err(network)?;
+    if response.status() != 207 {
+        return Err("WebDAV check failed".into());
+    }
+    let supported = ["X-Folio-Trash", "X-Folio-PDF", "X-Folio-Reset"]
+        .iter()
+        .all(|key| response.header(key) == Some("1"));
+    let _ = read(response)?;
+    Ok(if supported {
+        "Folio protocol 1"
+    } else {
+        "Basic WebDAV"
+    })
+}

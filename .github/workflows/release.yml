@@ -1,0 +1,111 @@
+name: Release Folio
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: folio-releases
+  cancel-in-progress: false
+
+jobs:
+  kindle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Prepare build and test tools
+        run: |
+          rustup update stable
+          rustup default stable
+          rustup target add armv7-unknown-linux-musleabihf
+          cargo install cargo-zigbuild --version 0.23.0 --locked
+          python3 -m venv "$RUNNER_TEMP/folio-tools"
+          source "$RUNNER_TEMP/folio-tools/bin/activate"
+          python -m pip install pillow ziglang==0.16.0
+          echo "$VIRTUAL_ENV/bin" >> "$GITHUB_PATH"
+          echo "CARGO_ZIGBUILD_ZIG_PATH=$(python -c 'import ziglang;print(next(iter(ziglang.__path__)))')/zig" >> "$GITHUB_ENV"
+      - name: Test the host editor and sync and release protocols
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --release --no-deps -- -D warnings
+          cargo test --locked --release
+          cargo build --locked --release
+          export FOLIO_BIN="$PWD/target/release/folio"
+          for suite in shapes lasso editor markdown international eink pdf_view trash vault; do
+            python3 "tests/$suite.py" "$FOLIO_BIN"
+          done
+          (cd worker && npm ci && npm test)
+          for suite in notebook_sync pdf_sync reset; do python3 "tests/$suite.py" "$FOLIO_BIN"; done
+          (cd updates-worker && npm ci && npm test && npm run check)
+      - name: Package and simulate Kindle
+        run: |
+          cargo zigbuild --locked --release --target armv7-unknown-linux-musleabihf --features kindle
+          mkdir -p build
+          cp target/armv7-unknown-linux-musleabihf/release/folio build/kindle
+          python3 kindle/package.py build/kindle "build/documents/Folio 2.sh"
+          python3 tests/launcher.py "build/documents/Folio 2.sh"
+          cc -O2 -Wall -Wextra -Werror -pthread -ffunction-sections -fdata-sections -Wl,--gc-sections -Ikindle/FBInk tests/display.c -o build/test-display
+          build/test-display
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kindle
+          path: |
+            build/kindle
+            build/documents
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and verify the Apple Silicon bundle
+        run: |
+          rustup update stable
+          rustup default stable
+          rustup target add aarch64-apple-darwin
+          bash mac/build.sh
+          cp build/Mac/Folio.app/Contents/MacOS/folio-engine build/macos
+          ditto -c -k --keepParent build/Mac/Folio.app build/Folio-Mac.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: |
+            build/macos
+            build/Folio-Mac.zip
+  publish:
+    needs: [kindle, mac]
+    if: startsWith(github.ref, 'refs/tags/v')
+    environment: folio-release
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          path: builds
+      - run: npm ci --ignore-scripts
+        working-directory: updates-worker
+      - name: Sign both engines
+        env:
+          FOLIO_SIGNING_KEY: ${{ secrets.FOLIO_SIGNING_KEY }}
+        run: |
+          node updates-worker/scripts/release.mjs pack "${GITHUB_REF_NAME#v}" \
+            builds/kindle/kindle builds/mac/macos updates-worker/changes.txt release-out
+      - name: Validate the pinned public key and publish the channel last
+        env:
+          FOLIO_TRUST_JSON: ${{ vars.FOLIO_TRUST_JSON }}
+          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+          R2_RELEASE_BUCKET: ${{ vars.R2_RELEASE_BUCKET || 'folio-releases' }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          printf '%s' "$FOLIO_TRUST_JSON" > "$RUNNER_TEMP/trust.json"
+          node updates-worker/scripts/publish.mjs release-out "$RUNNER_TEMP/trust.json"

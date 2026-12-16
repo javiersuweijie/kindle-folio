@@ -1,0 +1,17 @@
+{
+  "name": "folio-updates",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "dev": "wrangler dev --local",
+    "check": "wrangler deploy --dry-run",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "aws4fetch": "1.0.20",
+    "miniflare": "4.20260730.0",
+    "wrangler": "4.173.1"
+  }
+}

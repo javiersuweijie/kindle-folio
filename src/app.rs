@@ -109,6 +109,7 @@ pub struct App {
     pub sync: bool,
     pub pdf_sync: bool,
     pub layout: layout::Layout,
+    pub updates: updates::Screen,
     pub connection: connection::Connection,
     pub probing: bool,
     pub library: selection::Library,
@@ -201,6 +202,7 @@ impl App {
             retry_write: None,
             last_ink: None,
             status: String::new(),
+            updates: Default::default(),
             connection: Default::default(),
             probing: false,
             library: selection::Library::new(bin),
@@ -982,6 +984,17 @@ impl App {
         self.dirty = true;
         if !matches!(cmd, "noop" | "quit" | "close" | "more" | "dismiss") {
             self.flush_ink()?;
+        }
+        if self.menu == "serviceHealth" && cmd == "close" {
+            self.show("updates");
+            return Ok(());
+        }
+        if self.menu == "updates" && cmd == "close" {
+            self.show("services");
+            return Ok(());
+        }
+        if key == "update" {
+            return self.update_action(val);
         }
         if self.lasso_action(cmd)? || self.manage_action(cmd)? || self.vault_action(cmd)? {
             return Ok(());

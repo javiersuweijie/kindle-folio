@@ -201,6 +201,8 @@ impl App {
                 "reader" => self.render_markdown(),
                 "edit" if self.entry.mode == "md" => self.md_keyboard(),
                 "edit" => self.keyboard(),
+                "updates" => self.render_updates(),
+                "serviceHealth" => self.render_health(),
                 "connection" => self.render_connection(),
                 "palette" | "shapes" | "weight" => self.palette(),
                 _ => self.list(),
@@ -304,7 +306,15 @@ impl App {
                     row("list-checks", "Open tasks", "tasks");
                     row("folder-open", "PDFs & imports", "files");
                     row("file-text", "Obsidian vault", "vault");
-                    row("refresh-cw", "Sync & services", "services");
+                    row(
+                        "refresh-cw",
+                        if self.updates.badge() {
+                            "Sync & services  •"
+                        } else {
+                            "Sync & services"
+                        },
+                        "services",
+                    );
                 }
                 let mut ids: Vec<_> = (0..self.books.len()).collect();
                 ids.sort_by_key(|&i| {
@@ -453,6 +463,15 @@ impl App {
                         "Sync off · local notes only"
                     },
                     "noop",
+                );
+                row(
+                    "refresh-cw",
+                    if self.updates.badge() {
+                        "Software updates  •"
+                    } else {
+                        "Software updates"
+                    },
+                    "update:open",
                 );
                 if !self.status.is_empty() {
                     row("clock-3", &self.status, "noop")

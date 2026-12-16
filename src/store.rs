@@ -482,6 +482,7 @@ impl App {
         {
             return;
         }
+        self.tick_updates();
         if self.library.checked.elapsed() > Duration::from_secs(3600) {
             self.library.checked = Instant::now();
             if let Err(e) = trash::maintain().and_then(|_| self.reload_bin()) {
@@ -502,6 +503,7 @@ impl App {
         }
     }
     pub fn finish(&mut self) -> R<()> {
+        self.updates.stop();
         self.poll_reset(true);
         self.md_finish()?;
         self.flush_ink()?;
