@@ -4,6 +4,7 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
+mod github;
 mod screen;
 pub use screen::Screen;
 
@@ -67,8 +68,21 @@ struct Trust {
     mcp_origin: Option<String>,
 }
 fn trust() -> R<Trust> {
-    let t: Trust =
-        read(&path("trust.json")).map_err(|_| "Add updates/trust.json to set up updates")?;
+    // A user pin takes precedence, even when malformed. The original bootstrap
+    // still needs the Worker origin in this file to verify and roll back slots.
+    let file = path("trust.json");
+    let t: Trust = if file.try_exists()? {
+        read(&file).map_err(|_| "Check updates/trust.json")?
+    } else {
+        Trust {
+            origin: "https://github.com".into(),
+            public_key: option_env!("FOLIO_UPDATE_PUBLIC_KEY")
+                .filter(|s| !s.is_empty())
+                .ok_or("Add updates/trust.json to set up updates")?
+                .into(),
+            mcp_origin: None,
+        }
+    };
     let url = url::Url::parse(&t.origin)?;
     let local = cfg!(all(target_os = "linux", not(feature = "kindle")))
         && url.scheme() == "http"
@@ -422,43 +436,12 @@ fn latest(p: &Prefs) -> R<(Envelope, Release)> {
     }
     Ok((env, r))
 }
-fn get(t: &Trust, route: &str) -> R<ureq::Response> {
-    let url = format!("{}/v1/{route}", t.origin);
-    let res = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(8))
-        .timeout(Duration::from_secs(if route.starts_with("latest") {
-            15
-        } else {
-            150
-        }))
-        .redirects(0)
-        .build()
-        .get(&url)
-        .set("Accept-Encoding", "identity")
-        .call()
-        .map_err(|e| match e {
-            ureq::Error::Status(404, _) => "No release published for this channel",
-            _ => "Update service unavailable · check Wi-Fi and clock",
-        })?;
-    if res.status() != 200 {
-        return Err("Unexpected update server response".into());
-    }
-    Ok(res)
-}
 fn check(p: &mut Prefs) -> R<String> {
     let t = trust()?;
-    let mut data = Vec::new();
-    get(&t, &format!("latest/{PLATFORM}?channel={}", p.channel()))?
-        .into_reader()
-        .take(16385)
-        .read_to_end(&mut data)?;
-    if data.len() > 16384 {
-        return Err("Oversized release manifest".into());
-    }
-    let env: Envelope = serde_json::from_slice(&data)?;
+    let (env, tag) = github::latest(&t, p.beta)?;
     let r = env.verify(&t)?;
-    if r.channel != p.channel() {
-        return Err("Release channel mismatch".into());
+    if r.channel != p.channel() || tag.is_some_and(|v| v != r.version) {
+        return Err("Release channel or tag mismatch".into());
     }
     let state = State::load()?;
     if r.build < state.highest && r.build > build(VERSION).unwrap_or(0) {
@@ -500,7 +483,7 @@ fn stage(p: &Prefs, expected: &str) -> R<String> {
         fs::remove_file(&tmp)?
     }
     let result = (|| -> R<()> {
-        let res = get(&trust()?, &format!("download/{PLATFORM}/{}", r.version))?;
+        let res = github::download(&trust()?, &r.version)?;
         if res
             .header("Content-Length")
             .and_then(|n| n.parse().ok())

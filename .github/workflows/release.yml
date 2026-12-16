@@ -29,8 +29,18 @@ jobs:
           python -m pip install pillow ziglang==0.16.0
           echo "$VIRTUAL_ENV/bin" >> "$GITHUB_PATH"
           echo "CARGO_ZIGBUILD_ZIG_PATH=$(python -c 'import ziglang;print(next(iter(ziglang.__path__)))')/zig" >> "$GITHUB_ENV"
+      - name: Check out the original 0.10.0 updater for migration testing
+        uses: actions/checkout@v4
+        with:
+          repository: javiersuweijie/kindle-folio
+          ref: b39e26142cda693b71c341bfb0c3f72e33231231
+          path: build/legacy
+          persist-credentials: false
       - name: Test the host editor, sync, MCP and updates
         run: |
+          cargo build --manifest-path build/legacy/Cargo.toml --target-dir "$PWD/target" --locked --release
+          export FOLIO_LEGACY_BIN="$PWD/build/folio-0.10.0"
+          cp target/release/folio "$FOLIO_LEGACY_BIN"
           cargo fmt --check
           cargo clippy --locked --release --no-deps -- -D warnings
           cargo test --locked --release
@@ -44,6 +54,8 @@ jobs:
           (cd mcp-worker && npm ci && npm test)
           (cd updates-worker && npm ci && npm test && npm run check)
       - name: Package and simulate Kindle
+        env:
+          FOLIO_UPDATE_PUBLIC_KEY: ${{ fromJSON(vars.FOLIO_TRUST_JSON || '{}').publicKey }}
         run: |
           cargo zigbuild --locked --release --target armv7-unknown-linux-musleabihf --features kindle
           mkdir -p build
@@ -64,6 +76,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build and verify the Apple Silicon bundle
+        env:
+          FOLIO_UPDATE_PUBLIC_KEY: ${{ fromJSON(vars.FOLIO_TRUST_JSON || '{}').publicKey }}
         run: |
           rustup update stable
           rustup default stable
@@ -79,7 +93,9 @@ jobs:
             build/Folio-Mac.zip
   publish:
     needs: [kindle, mac]
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
     environment: folio-release
     runs-on: ubuntu-24.04
     steps:
@@ -92,21 +108,29 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: builds
-      - run: npm ci --ignore-scripts
-        working-directory: updates-worker
       - name: Sign both engines
         env:
           FOLIO_SIGNING_KEY: ${{ secrets.FOLIO_SIGNING_KEY }}
         run: |
           node updates-worker/scripts/release.mjs pack "${GITHUB_REF_NAME#v}" \
             builds/kindle/kindle builds/mac/macos updates-worker/changes.txt release-out
-      - name: Validate the pinned public key and publish the channel last
+      - name: Verify signing identity, version and prepare release assets
         env:
           FOLIO_TRUST_JSON: ${{ vars.FOLIO_TRUST_JSON }}
-          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
-          R2_RELEASE_BUCKET: ${{ vars.R2_RELEASE_BUCKET || 'folio-releases' }}
-          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          printf '%s' "$FOLIO_TRUST_JSON" > "$RUNNER_TEMP/trust.json"
-          node updates-worker/scripts/publish.mjs release-out "$RUNNER_TEMP/trust.json"
+          set -euo pipefail
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' \
+            | node updates-worker/scripts/github.mjs
+          (cd dist && sha256sum --check SHA256.txt)
+      - name: Publish complete GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          flags=(--latest)
+          if [[ "$GITHUB_REF_NAME" == *-beta.* ]]; then
+            flags=(--prerelease --latest=false)
+          fi
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag "${flags[@]}" \
+            --title "Folio ${GITHUB_REF_NAME#v}" --notes-file updates-worker/changes.txt

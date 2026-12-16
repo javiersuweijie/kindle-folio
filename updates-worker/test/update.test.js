@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { githubFixture } from "./github-fixture.js";
 import { envelope, buildNumber } from "../scripts/release.mjs";
 
 const pair = generateKeyPairSync("ed25519");
@@ -89,6 +90,7 @@ test(
   { skip: !bin, timeout: 120000 },
   async () => {
     const root = await mkdtemp(join(tmpdir(), "folio-updates-"));
+    const gh = await githubFixture(bucket, base);
     const dir = join(root, "updates");
     const marker = join(root, "force-rollback");
     const env = { ...process.env, FOLIO_ROOT: root };
@@ -115,10 +117,10 @@ test(
         .toString("base64");
       await assert.rejects(args("check"), /trust.json/);
       assert.equal((await run(settings + shot("setup"))).menu, "updates");
-      await writeFile(join(dir, "trust.json"), JSON.stringify({ origin: base, publicKey: raw }));
+      await writeFile(join(dir, "trust.json"), JSON.stringify({ origin: gh.origin, publicKey: raw }));
       const original = await readFile(bin);
       const data = Buffer.concat([original, Buffer.from(" test candidate")]);
-      const r = release("0.11.0", data);
+      const r = release("900.11.0", data);
       const digest = JSON.parse(r.targets.macos.payload).sha256;
       const download = () => args("download", digest);
       for (const [change, pattern] of [
@@ -143,13 +145,34 @@ test(
       await bucket.put("channels/stable.json", JSON.stringify(tampered));
       await assert.rejects(args("check"), /signature/);
       await publish(r, data);
+      gh.redirect = "https://example.org/manifest.json";
+      await assert.rejects(args("check"), /Unexpected release redirect/);
+      gh.redirect = gh.prefix + "latest/download/manifest.json";
+      await assert.rejects(args("check"), /Too many release redirects/);
+      gh.redirect = "";
       await args("check");
+      assert(gh.requests.includes(gh.prefix + "latest/download/manifest.json"));
+      assert(!gh.requests.some((p) => p.startsWith("/repos/") || p.startsWith("/v1/")));
       await run(settings + shot("available") + tap(544, 498));
-      assert.equal((await get("settings.json")).skipped, "0.11.0");
+      assert.equal((await get("settings.json")).skipped, "900.11.0");
       await assert.rejects(download(), /changed/);
       await run(settings + tap(544, 498) + tap(200, 606) + tap(220, 678));
       assert.equal((await get("settings.json")).beta, true);
       assert.equal((await get("settings.json")).manual, true);
+      const beta = release("900.12.0-beta.2", data);
+      await publish(beta, data);
+      await assert.rejects(args("check"), /No recent beta/);
+      const tag = { draft: false, prerelease: true, tag_name: "v900.12.0-beta.1" };
+      gh.beta = [
+        tag,
+        { ...tag, draft: true, tag_name: "v5.1.0-beta.1" },
+        { ...tag, tag_name: "v9.1.0" },
+        { ...tag, tag_name: "v../foo" },
+      ];
+      await assert.rejects(args("check"), /tag mismatch/);
+      gh.beta.push({ ...tag, tag_name: "v" + beta.version });
+      await args("check");
+      assert.equal(JSON.parse((await get("latest.json")).payload).version, beta.version);
       await run(settings + tap(220, 678));
       await args("health");
       assert.equal((await get("health.json")).updates, "Signature verified");
@@ -164,6 +187,7 @@ test(
       await assert.rejects(access(join(dir, "active.json")));
       await bucket.put(key, data);
       await download();
+      assert(gh.requests.includes(gh.prefix + "download/v" + r.version + "/folio-macos"));
       assert.equal((await state()).pending, "a");
       await run(settings + shot("ready"));
       await run("", true);
@@ -178,7 +202,7 @@ test(
       await run("", true);
       assert.equal((await state()).active, "a");
       await assert.rejects(access(marker));
-      const next = release("0.12.0", data);
+      const next = release("900.12.0", data);
       await publish(next, data);
       await args("check");
       await download();
@@ -202,6 +226,7 @@ test(
       assert.equal(await readFile(note, "utf8"), "preserve me");
       assert.equal((await stat(join(dir, "slot-a", "folio"))).size, data.length);
     } finally {
+      gh.close();
       await rm(root, { recursive: true, force: true });
     }
   },
@@ -240,3 +265,67 @@ test("publisher refuses damaged content and downgrades, resumes partial uploads 
   await push(request, release("1.1.0", fixture), engines, pair.publicKey);
   assert.equal(JSON.parse(objects.get("channels/stable.json")).version, "1.1.0");
 });
+
+const legacy = process.env.FOLIO_LEGACY_BIN && resolve(process.env.FOLIO_LEGACY_BIN);
+test(
+  "0.10.0 Worker install boots the new editor and takes a second signed update with Worker offline",
+  { skip: !legacy || !bin, timeout: 120000 },
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), "folio-bridge-"));
+    const gh = await githubFixture(bucket, base);
+    const dir = join(root, "updates");
+    const panel = join(root, "panel");
+    const env = { ...process.env, FOLIO_ROOT: root };
+    const args = (path, ...a) => execute(path, ["--update", ...a], { env, timeout: 15000 });
+    const open = async () => {
+      const job = execute(legacy, [], { env: { ...env, FOLIO_PANEL: panel }, timeout: 20000 });
+      job.child.stdin.end("state\nquit\n");
+      return JSON.parse((await job).stdout.trim().split("\n").at(-1));
+    };
+    const state = async () => JSON.parse(await readFile(join(dir, "active.json")));
+    try {
+      await mkdir(dir);
+      const trust = JSON.stringify({
+        origin: gh.origin,
+        mcpOrigin: "https://example.org",
+        publicKey: pair.publicKey
+          .export({ format: "der", type: "spki" })
+          .subarray(-32)
+          .toString("base64"),
+      });
+      await writeFile(join(dir, "trust.json"), trust);
+      await writeFile(panel, Buffer.alloc(1860 * 2480 + 64));
+      const original = await readFile(bin);
+      const version = original
+        .toString("latin1")
+        .match(/folio-engine\/(\d+\.\d+\.\d+(?:-beta\.\d+)?)\/schema1/)[1];
+      const bridge = release(version, original);
+      const beta = bridge.channel === "beta";
+      await writeFile(join(dir, "settings.json"), JSON.stringify({ beta }));
+      await publish(bridge, original);
+      await args(legacy, "check");
+      await args(legacy, "download", JSON.parse(bridge.targets.macos.payload).sha256);
+      assert(gh.requests.every((p) => p.startsWith("/v1/")));
+      gh.legacy = false;
+      gh.requests = [];
+      assert.equal((await open()).engine, "folio-engine/" + version + "/schema1");
+      assert.equal((await state()).active, "a");
+      const upgraded = join(dir, "slot-a", "folio");
+      const next = release(beta ? "901.0.0-beta.1" : "901.0.0", original);
+      if (beta) gh.beta = [{ draft: false, prerelease: true, tag_name: "v" + next.version }];
+      await publish(next, original);
+      await args(upgraded, "check");
+      await args(upgraded, "download", JSON.parse(next.targets.macos.payload).sha256);
+      assert.equal((await state()).pending, "b");
+      await open();
+      assert.equal((await state()).active, "b");
+      assert.equal((await state()).previous, "a");
+      assert.equal(await readFile(join(dir, "trust.json"), "utf8"), trust);
+      assert(!gh.requests.some((p) => p.startsWith("/v1/")));
+      assert(gh.requests.includes(gh.prefix + "download/v" + next.version + "/folio-macos"));
+    } finally {
+      gh.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);

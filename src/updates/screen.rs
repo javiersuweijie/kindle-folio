@@ -315,7 +315,7 @@ impl App {
                 r.size as f64 / 1_000_000.
             )
         } else {
-            lines.push("Checks run while Folio is idle and connected.".into());
+            lines.push("Folio checks GitHub Releases when idle and online.".into());
             lines.push("You decide when to download and install.".into());
             if u.prefs.checked > 0 && u.prefs.last == u.prefs.checked {
                 "Up to date"
@@ -465,7 +465,7 @@ impl App {
                 "Public discovery only · no access to your notes",
             ),
             (
-                "Update Worker",
+                "GitHub Releases",
                 "updates",
                 "Signed manifest for the selected channel",
             ),

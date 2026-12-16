@@ -1,6 +1,8 @@
 # Build and install Folio
 
-Run commands from the repository root with a current stable Rust toolchain installed through rustup. Back up your [data folder](#data-and-backups) before updating.
+Back up your [data folder](#data-and-backups) before updating. From [GitHub Releases](https://github.com/javiersuweijie/kindle-folio/releases), extract `Folio-Kindle-Scribe.zip` and copy `documents/Folio 2.sh` into the Kindle’s `documents/` folder, or extract `Folio-Mac-M1.zip` and move the entire app into Applications. Keep an existing `updates/trust.json` in place. See [signed updates and recovery](../updates-worker/README.md) for in-app updates.
+
+For source builds, run commands from the repository root with a current stable Rust toolchain installed through rustup.
 
 ## Kindle Scribe
 

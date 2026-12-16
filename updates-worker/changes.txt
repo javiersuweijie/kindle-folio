@@ -1,2 +1,2 @@
-Check for signed updates from Sync & services.
-Try a new editor and return to the previous version if startup fails.
+Get signed editor updates directly from GitHub Releases.
+Keep your current update key, channel and rollback options.

@@ -1,69 +1,73 @@
 # Signed Folio updates
 
-The dedicated `folio-updates` Worker serves the Mac and first-generation Scribe editors from **folio-releases**, a private R2 bucket. Release downloads and notes are public. Keep notebooks, credentials and private release notes out of this bucket. The Worker has no sync or MCP bindings, upload route or scheduled jobs.
+Folio 0.10.1 and newer check [GitHub Releases](https://github.com/javiersuweijie/kindle-folio/releases) directly. The old update Worker is only needed to reach devices still running 0.10.0. The sync and MCP Workers and your private vault bucket stay separate.
 
-## One-time setup on your Mac
+## Install or update
 
-Use Node.js 24 LTS. In Terminal, change into the folder containing this file and the **folio-updates** `wrangler.toml`. Check that the Worker and bucket names are unused. Change them in the configuration and commands if needed.
+- **New installation** — Follow the [Kindle or Mac installation guide](../docs/INSTALL.md). The GitHub installer includes the public verification key. A source build without an embedded key needs the publisher’s public `trust.json` in the data folder’s `updates/` directory.
+- **Already on 0.10.0** — Leave `updates/trust.json` in place. Once the maintainer has mirrored the migration release, open **Sidebar → Sync & services → Software updates**. Use **Stable → Check for updates → Download & install**. Wait for **Ready to try**, close normally, reopen and close once more to confirm the trial. If the old Worker is gone, install the full package manually.
+- **After migration** — Check the editor version and run **Service health**. The GitHub Releases row should say **Signature verified**. The old launcher can still verify installed slots and use the old Worker if you roll back. The new editor ignores the old Worker URL. An existing local key takes precedence over the embedded one. Keep `mcpOrigin` in that file if configured.
+
+Stable reads `releases/latest/download/manifest.json` without the GitHub API. Beta checks the 30 most recent releases for the highest published `vX.Y.Z-beta.N` prerelease and fetches that tag’s manifest. If none is present, choose Stable or wait for a new beta. A manual check may hit GitHub’s public rate limit. Downloads use the exact signed version’s `folio-kindle` or `folio-macos` asset. No GitHub account or token is required on devices.
+
+## Publish a release
+
+1. **Reuse the original Ed25519 key pair.** A different key cannot update existing devices over the air. If you have never published or distributed a trust file, generate one once with Node.js 24 from this directory and back it up securely.
+
+   ```sh
+   node scripts/release.mjs init https://github.com "$HOME/Folio-release-keys"
+   ```
+
+2. In GitHub **Settings → Secrets and variables → Actions → Variables**, set the **repository variable** `FOLIO_TRUST_JSON` to your existing public trust JSON. Both build jobs need its `publicKey` field. If it was only set in the `folio-release` environment, also set it at repository level and ensure the keys match. Never put a private key or vault credentials in this variable.
+3. In the protected **folio-release** environment, set the **secret** `FOLIO_SIGNING_KEY` to the complete multiline contents of the original `signing.pem`. Keep the key private. Restrict release tags and require review for this environment. The publish job uses GitHub’s built-in token with `contents: write`. No Cloudflare credentials are used.
+4. Check that the version exceeds the installed and previously published versions on that channel. Update `Cargo.toml`, `Cargo.lock`, Mac Info.plist and release labels together. Write up to five short lines in `updates-worker/changes.txt`. Run **Release Folio** manually to build and test without publishing.
+5. Push the matching tag on the reviewed commit, for example `v0.10.1`. The [workflow](../.github/workflows/release.yml) signs both editors, verifies the public key, checks for earlier releases and publishes the installers, engines, `manifest.json`, `SHA256.txt` and `Folio-R2-Bridge.zip`. Stable is marked Latest. Tags like `v0.10.2-beta.1` create prereleases. Keep the Latest designation for complete stable app releases. Use a higher version for changed bytes.
+
+## Migrate existing Worker users
+
+Keep the original update Worker and its URL online. **Use the dedicated release bucket** (usually `folio-releases`). Do not upload anything to the notebook bucket. No Worker redeploy or device reconfiguration is required.
+
+1. Download **Folio-R2-Bridge.zip** from the new GitHub release and extract it into a fresh directory. From `updates-worker/`, verify both editors against the public key already on the devices. This works offline with Node.js 24.
+
+   ```sh
+   bridge=$(mktemp -d)
+   unzip -q "$HOME/Downloads/Folio-R2-Bridge.zip" -d "$bridge"
+   node scripts/publish.mjs --verify "$bridge" "$HOME/Folio-release-keys/trust.json"
+   ```
+
+2. Choose one upload method.
+
+   **Recommended script** — Use your existing release-only R2 Object Read & Write credentials in `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`. Set `R2_RELEASE_BUCKET` if renamed. The script verifies both files, refuses downgrades, resumes identical uploads and updates the channel last with a conditional write.
+
+   ```sh
+   npm ci --ignore-scripts
+   node scripts/publish.mjs "$bridge" "$HOME/Folio-release-keys/trust.json"
+   ```
+
+   **Cloudflare dashboard** — The dashboard cannot enforce the script’s version or concurrency checks. Check the existing channel first. Upload the four extracted files to the exact keys below, without a ZIP or parent folder. Never overwrite a version with different bytes. Upload the channel **last**, once both engines and the catalog are in place.
+
+   | Order | Object key for 0.10.1 stable |
+   | --- | --- |
+   | 1 | `engines/kindle/0.10.1` |
+   | 2 | `engines/macos/0.10.1` |
+   | 3 | `catalog/0.10.1.json` |
+   | 4 | `channels/stable.json` |
+
+3. Allow a minute for caching. Check `/v1/latest/kindle?channel=stable` and `/v1/latest/macos?channel=stable` on the old Worker, then try one older device. Older clients reject redirects. Stable and beta signatures are distinct. Beta users can select Stable if the stable build is newer, or you can mirror a newer signed beta bridge separately.
+4. Leave this one release available for late devices. Subsequent updates go directly to GitHub. After retiring the Worker, devices that missed the migration need a full installation. If the original signing key was lost, back up and install a trusted full package manually, moving the old `updates/` directory aside while Folio is closed. Do not replace a device’s public key based on an unverified download.
+
+### Offline option with the migration kit
+
+If you have the separate 0.10.1 migration kit with `engines/kindle` and `engines/macos`, you can sign a bridge on your own Mac. Use the same original key pair that signs future GitHub releases. Run the following from the extracted kit with Node.js 24.
 
 ```sh
-npm ci
-npm test
-npm run check
-npx wrangler login
-npx wrangler whoami
-npx wrangler r2 bucket create folio-releases
-npm run deploy
+node scripts/release.mjs bridge 0.10.1 "$HOME/Folio-release-keys"
+node scripts/publish.mjs --verify r2-upload "$HOME/Folio-release-keys/trust.json"
 ```
 
-Verify the account before creating resources. Cloudflare charges may apply. Leave R2 public access disabled. Use the HTTPS origin printed by Wrangler below, without a trailing slash.
+This generates the four files in `r2-upload/` without sending anything. Use that folder for either upload method above. These locally built editors rely on the installed trust file. Pick one bridge per version. The GitHub build embeds the public key, so its bytes can differ. Leave an existing R2 version untouched and publish a higher version for replacements. Until the first GitHub release is live, migrated editors cannot check for a newer version.
 
-```sh
-node scripts/release.mjs init https://folio-updates.YOUR-SUBDOMAIN.workers.dev "$HOME/Folio-release-keys"
-```
-
-This generates a new Ed25519 publisher identity. Run it **once** and back up the key directory securely. Keep `signing.pem` private and outside your vault. Anyone with this key and publication access can distribute executable software. The Worker and devices only need the signed files or public configuration.
-
-### Install the app and public key
-
-1. Close Folio and back up the complete data folder. The original portrait Scribe must already support Library scriptlets. Copy the new **documents/Folio 2.sh** from the Kindle ZIP over USB, replacing only the old launcher. On Apple Silicon, replace the entire Folio.app bundle. The Mac build is ad hoc signed and requires macOS 13 or later.
-2. Copy **only** `trust.json` into the data folder's `updates/` directory. Create it if needed. On Kindle use `folio/updates/trust.json`. On Mac use `~/Library/Application Support/Folio/updates/trust.json`. Keep it outside `notes/`. This file pins the URL and public key. Protect it and the launcher from unauthorized local changes.
-3. Eject and unplug the Scribe before opening Folio. The app works offline without setup. With an empty release bucket the first check reports that no release has been published.
-4. After publishing, open **Sidebar → Sync & services → Software updates**. Check the installed version and tap **Check for updates** or the last-check row. **Service health** can probe WebDAV capabilities, update signatures and optional MCP discovery. To check MCP, add `"mcpOrigin": "https://your-mcp-host"` to the public configuration. Discovery checks availability only. No MCP tokens are needed.
-
-### Publish the initial release from the kit
-
-The standalone kit includes `engines/kindle` and `engines/macos`. In a source checkout, use the built ARM executable and the signed `Folio.app/Contents/MacOS/folio-engine` instead. Use these commands for a local release or use the tag workflow below. Publish each version once.
-
-```sh
-export FOLIO_KEY_FILE="$HOME/Folio-release-keys/signing.pem"
-node scripts/release.mjs pack 0.10.0 engines/kindle engines/macos changes.txt release-out
-```
-
-Create S3 credentials restricted to **Object Read & Write** for the release bucket alone. Set `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY` in your shell from a password manager. Set `R2_RELEASE_BUCKET` if you changed the bucket name. Keep these values out of the Worker configuration and devices.
-
-```sh
-node scripts/publish.mjs release-out "$HOME/Folio-release-keys/trust.json"
-```
-
-The publisher checks both signatures and hashes, uploads immutable engine files and metadata, then advances one channel with a conditional write. Retry an interrupted publish with the same output directory. Use a higher version for changed bytes. Clients already on 0.10.0 should show **Up to date**. Metadata may be cached for a minute.
-
-### Publish future builds from GitHub Actions
-
-The source includes two workflows. Run **Release Folio** manually from a branch to test and build without publishing. For automatic releases, install the workflow files in your GitHub repository, protect release tags and create a **folio-release** environment with required reviewers. Scope credentials to this environment.
-
-| GitHub environment setting | Value |
-| --- | --- |
-| Secret `FOLIO_SIGNING_KEY` | Complete multiline contents of signing.pem |
-| Secrets `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | Release-only R2 credentials |
-| Variables `R2_ACCOUNT_ID`, `R2_RELEASE_BUCKET` | Account ID and release bucket |
-| Variable `FOLIO_TRUST_JSON` | Complete public trust.json |
-
-Update the version in Cargo.toml, Cargo.lock, Mac Info.plist and release labels. Add up to five short lines to `updates-worker/changes.txt`. Tag the reviewed commit with the same version prefixed with `v`, such as `v0.10.1-beta.1` or `v0.10.1`. The publisher verifies the compiled version marker. Stable and beta have independent channels. New app tags never deploy Workers.
-
-**Deploy one Folio Worker** is a separate manual workflow. Only use it after checking that the chosen service's committed Wrangler configuration matches your existing deployment. Its environment matches the directory name and needs a `CLOUDFLARE_ACCOUNT_ID` variable and a scoped `CLOUDFLARE_API_TOKEN` secret.
-
-## Installation and recovery
+## Recovery
 
 - Checks run at most daily while idle and connected. Manual checks are always available after setup. No automatic downloads. Choose **Download & install**, wait for **Ready to try**, close Folio normally, then reopen it. Keep Wi-Fi available while downloading. The Scribe needs at least 30% charge and the file size plus 64 MiB free.
 - The launcher verifies the editor again before starting it. A first session must render and close cleanly. A failed or interrupted trial returns to the previous editor on the next launch. A failed download never replaces the running editor. Retry it from the beginning.
@@ -72,4 +76,4 @@ Update the version in Cargo.toml, Cargo.lock, Mac Info.plist and release labels.
 
 ## Local verification
 
-Run `npm test` for local R2 and publisher tests. Run `FOLIO_BIN=/absolute/path/to/linux/folio npm test` on Linux to also exercise the editor, signature checks, simulated failures and recovery. Use `npm run check` for a dry run. No tests write to a live bucket.
+From this directory run `npm ci && npm test` with Node.js 24, zip and unzip. On Linux set `FOLIO_BIN` to the absolute path of the unpinned host build to test signed downloads, redirects, trial failures and rollback. Also set `FOLIO_LEGACY_BIN` to the original 0.10.0 Linux build to test a Worker-to-GitHub migration with local endpoints. Use `npm run check` for a dry run of the legacy Worker. These checks do not publish releases or touch a live bucket.

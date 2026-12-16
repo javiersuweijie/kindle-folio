@@ -1,40 +1,17 @@
 // The publisher runs on the maintainer's machine or in an approved Actions
 // environment. The download Worker has no publisher credentials or write route.
-import { AwsClient } from "aws4fetch";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { createHash, createPublicKey, verify } from "node:crypto";
-import { buildNumber } from "./release.mjs";
+import { buildNumber, publicKeyFromTrust, verifyRelease } from "./release.mjs";
 
 function check(ok, message) {
   if (!ok) throw new Error(message);
 }
 
 export async function publish(request, record, engines, key) {
-  const { build, version, channel, targets } = record;
-  check(
-    buildNumber(version) === build && channel === (version.includes("-") ? "beta" : "stable"),
-    "Invalid release",
-  );
-  for (const platform of ["kindle", "macos"]) {
-    const { payload, signature } = targets[platform];
-    check(
-      verify(null, Buffer.from(payload), key, Buffer.from(signature, "base64")),
-      "Bad release signature",
-    );
-    const data = JSON.parse(payload);
-    const digest = createHash("sha256").update(engines[platform]).digest("hex");
-    check(
-      data.platform === platform &&
-        data.version === version &&
-        data.channel === channel &&
-        data.build === build &&
-        data.size === engines[platform].length &&
-        data.sha256 === digest,
-      "Engine mismatch",
-    );
-  }
+  verifyRelease(record, engines, key);
+  const { build, version, channel } = record;
   const pointer = "channels/" + channel + ".json";
   const before = await request(pointer);
   check(before.ok || before.status === 404, "Unable to read current release");
@@ -74,7 +51,47 @@ export async function publish(request, record, engines, key) {
   // Move the channel only after both immutable artifacts and their catalog entry exist.
   await put(pointer, body, before.ok ? { "If-Match": before.headers.get("etag") } : create);
 }
+// Accept the original pack directory or an extracted GitHub bridge archive.
+export function loadRelease(folder) {
+  const read = (path) => readFileSync(join(folder, path));
+  if (existsSync(join(folder, "release.json"))) {
+    return {
+      record: JSON.parse(read("release.json")),
+      engines: { kindle: read("kindle"), macos: read("macos") },
+    };
+  }
+  const files = readdirSync(join(folder, "channels")).filter((f) => /^(stable|beta)\.json$/.test(f));
+  check(files.length === 1, "Extract exactly one bridge archive to a new directory");
+  const body = read("channels/" + files[0]);
+  const record = JSON.parse(body);
+  buildNumber(record.version);
+  check(
+    record.channel + ".json" === files[0] && body.equals(read("catalog/" + record.version + ".json")),
+    "Bridge catalog and channel disagree",
+  );
+  const engines = {
+    kindle: read("engines/kindle/" + record.version),
+    macos: read("engines/macos/" + record.version),
+  };
+  return { record, engines };
+}
+
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  const args = process.argv.slice(2);
+  const verifyOnly = args[0] === "--verify";
+  if (verifyOnly) args.shift();
+  check(args.length === 2, "Use publish.mjs [--verify] FOLDER TRUST_JSON");
+  const [folder, trust] = args;
+  const publicKey = publicKeyFromTrust(JSON.parse(readFileSync(trust)));
+  const { record, engines } = loadRelease(folder);
+  if (verifyOnly) {
+    verifyRelease(record, engines, publicKey);
+    console.log(
+      "Verified both editors for Folio " + record.version + " (" + record.channel + "). No uploads.",
+    );
+    process.exit(0);
+  }
+  const { AwsClient } = await import("aws4fetch");
   const {
     R2_ACCOUNT_ID: id,
     R2_ACCESS_KEY_ID: accessKeyId,
@@ -89,22 +106,9 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       bucket !== "folio-notes",
     "Set the release-only R2 account, access keys and bucket",
   );
-  const [folder, trust] = process.argv.slice(2);
-  const publicBytes = Buffer.from(JSON.parse(readFileSync(trust)).publicKey, "base64");
-  const publicKey = createPublicKey({
-    key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), publicBytes]),
-    format: "der",
-    type: "spki",
-  });
   const client = new AwsClient({ accessKeyId, secretAccessKey, service: "s3", region: "auto" });
   const request = (path, options) =>
     client.fetch("https://" + id + ".r2.cloudflarestorage.com/" + bucket + "/" + path, options);
-  const record = JSON.parse(readFileSync(join(folder, "release.json")));
-  await publish(
-    request,
-    record,
-    { kindle: readFileSync(join(folder, "kindle")), macos: readFileSync(join(folder, "macos")) },
-    publicKey,
-  );
+  await publish(request, record, engines, publicKey);
   console.log("Published Folio " + record.version + " to " + record.channel);
 }

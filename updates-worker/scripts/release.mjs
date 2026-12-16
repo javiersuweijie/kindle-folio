@@ -1,6 +1,13 @@
-import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign } from "node:crypto";
+import {
+  createHash,
+  createPrivateKey,
+  createPublicKey,
+  generateKeyPairSync,
+  sign,
+  verify,
+} from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 function check(ok, message) {
@@ -8,6 +15,7 @@ function check(ok, message) {
 }
 
 export function buildNumber(version) {
+  check(typeof version === "string", "Invalid version");
   const m = /^(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})(?:-beta\.([1-9]\d{0,2}))?$/.exec(
     version,
   );
@@ -33,6 +41,42 @@ export function envelope(privateKey, platform, version, data, changes) {
   return { payload, signature: sign(null, Buffer.from(payload), privateKey).toString("base64") };
 }
 
+export function publicKeyFromTrust(trust) {
+  const bytes = Buffer.from(trust.publicKey, "base64");
+  check(bytes.length === 32 && bytes.toString("base64") === trust.publicKey, "Invalid public key");
+  return createPublicKey({
+    key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), bytes]),
+    format: "der",
+    type: "spki",
+  });
+}
+
+export function verifyRelease(record, engines, key) {
+  const { build, version, channel, targets } = record;
+  check(
+    buildNumber(version) === build && channel === (version.includes("-") ? "beta" : "stable"),
+    "Invalid release",
+  );
+  for (const platform of ["kindle", "macos"]) {
+    const { payload, signature } = targets[platform];
+    check(
+      verify(null, Buffer.from(payload), key, Buffer.from(signature, "base64")),
+      "Bad release signature",
+    );
+    const data = JSON.parse(payload);
+    const digest = createHash("sha256").update(engines[platform]).digest("hex");
+    check(
+      data.platform === platform &&
+        data.version === version &&
+        data.channel === channel &&
+        data.build === build &&
+        data.size === engines[platform].length &&
+        data.sha256 === digest,
+      "Engine mismatch",
+    );
+  }
+}
+
 function init(origin, dir) {
   const url = new URL(origin);
   check(
@@ -53,10 +97,7 @@ function init(origin, dir) {
   console.log("Keep signing.pem private. Copy only trust.json to each device's updates folder.");
 }
 
-function pack(version, kindle, macos, notes, dir) {
-  const key = createPrivateKey(
-    process.env.FOLIO_SIGNING_KEY || readFileSync(process.env.FOLIO_KEY_FILE),
-  );
+function signedEditors(version, kindle, macos, notes, key) {
   check(createPublicKey(key).asymmetricKeyType === "ed25519", "Expected Ed25519 key");
   const changes = readFileSync(notes, "utf8").trim().split(/\r?\n/).filter(Boolean);
   check(
@@ -71,7 +112,7 @@ function pack(version, kindle, macos, notes, dir) {
     channel: version.includes("-") ? "beta" : "stable",
     targets: {},
   };
-  mkdirSync(dir, { recursive: true });
+  const engines = {};
   for (const [platform, path] of Object.entries({ kindle, macos })) {
     const data = readFileSync(path);
     check(data.length > 8192 && data.length <= 48 * 1024 * 1024, "Check engine size");
@@ -83,16 +124,66 @@ function pack(version, kindle, macos, notes, dir) {
       "Engine version does not match tag",
     );
     record.targets[platform] = envelope(key, platform, version, data, changes);
-    writeFileSync(join(dir, platform), data);
+    engines[platform] = data;
   }
+  return { record, engines };
+}
+
+function pack(version, kindle, macos, notes, dir) {
+  check(
+    process.env.FOLIO_SIGNING_KEY || process.env.FOLIO_KEY_FILE,
+    "Set FOLIO_SIGNING_KEY or FOLIO_KEY_FILE",
+  );
+  const key = createPrivateKey(
+    process.env.FOLIO_SIGNING_KEY || readFileSync(process.env.FOLIO_KEY_FILE),
+  );
+  const { record, engines } = signedEditors(version, kindle, macos, notes, key);
+  mkdirSync(dir, { recursive: true });
+  for (const [platform, data] of Object.entries(engines)) writeFileSync(join(dir, platform), data);
   writeFileSync(join(dir, "release.json"), JSON.stringify(record));
 }
+
+export function writeBridge(bridge, record, engines) {
+  mkdirSync(bridge);
+  const { version, channel } = record;
+  const manifest = JSON.stringify(record);
+  const objects = {
+    ["engines/kindle/" + version]: engines.kindle,
+    ["engines/macos/" + version]: engines.macos,
+    ["catalog/" + version + ".json"]: manifest,
+    ["channels/" + channel + ".json"]: manifest,
+  };
+  for (const [name, data] of Object.entries(objects)) {
+    mkdirSync(dirname(join(bridge, name)), { recursive: true });
+    writeFileSync(join(bridge, name), data);
+  }
+  return Object.keys(objects);
+}
+
+// Offline option for owners of the original release key. Never copy the key
+// into the upload directory or require R2 credentials to prepare an archive.
+function bridge(version, keys) {
+  const key = createPrivateKey(readFileSync(join(keys, "signing.pem")));
+  const trust = JSON.parse(readFileSync(join(keys, "trust.json")));
+  const { record, engines } = signedEditors(
+    version,
+    "engines/kindle",
+    "engines/macos",
+    "changes.txt",
+    key,
+  );
+  verifyRelease(record, engines, publicKeyFromTrust(trust));
+  writeBridge("r2-upload", record, engines);
+  console.log("Verified Folio " + version + ". Upload the contents of r2-upload, channels last.");
+}
+
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const [op, ...args] = process.argv.slice(2);
   if (op === "init" && args.length === 2) init(...args);
+  else if (op === "bridge" && args.length === 2) bridge(...args);
   else if (op === "pack" && args.length === 5) pack(...args);
   else
     throw new Error(
-      "Use init HTTPS_ORIGIN NEW_DIRECTORY or pack VERSION KINDLE_ENGINE MAC_ENGINE NOTES OUTPUT",
+      "Use init HTTPS_ORIGIN NEW_DIRECTORY, bridge VERSION KEY_DIRECTORY, or pack VERSION KINDLE_ENGINE MAC_ENGINE NOTES OUTPUT",
     );
 }
