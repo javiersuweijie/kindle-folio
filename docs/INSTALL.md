@@ -70,3 +70,10 @@ done
 ```
 
 For local sync tests, install [Worker dependencies](../worker/README.md) and run `python3 tests/notebook_sync.py target/release/folio` and `python3 tests/pdf_sync.py target/release/folio`. Both use local R2 emulation.
+
+To test the [MCP server](../mcp-worker/README.md) with the host editor, run these commands from the repository root using Node.js 24. The tests use temporary OAuth credentials and local storage.
+
+```sh
+export FOLIO_BIN="$PWD/target/release/folio"
+(cd mcp-worker && npm ci && npm test)
+```

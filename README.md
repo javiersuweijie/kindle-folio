@@ -13,6 +13,7 @@ A handwriting notebook for the **first-generation Kindle Scribe** and **Apple Si
 - **Kindle Scribe** · [Build, install and recover](docs/INSTALL.md#kindle-scribe). The experimental Kindle build requires a device already able to run Library scriptlets. A stock Kindle cannot launch it.
 - **Mac** · [Build the app](docs/INSTALL.md#mac) on an M1 or newer Mac running macOS 13 or later.
 - **Sync** · [Set up the optional WebDAV Worker](worker/README.md) to exchange notebooks, Markdown and PDFs through your own private Cloudflare R2 bucket.
+- **MCP server** · [Connect an MCP client to your synced library](mcp-worker/README.md) through a separate Cloudflare Worker at `/mcp`. OAuth grants read access by default. Editing notes and uploading PDFs require both enabling writes on the Worker and approving them during sign-in.
 - **Updates** · [Set up signed editor updates and rollback](updates-worker/README.md) using a separate Cloudflare Worker.
 
 ## Try it
