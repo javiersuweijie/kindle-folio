@@ -3,14 +3,70 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      retry_tag:
+        description: 'Existing unpublished tag to retry from main. Leave blank for a test build.'
+        required: false
+        type: string
 permissions:
   contents: read
 concurrency:
   group: folio-releases
   cancel-in-progress: false
 
+env:
+  FOLIO_RUST: "1.97.1"
+
 jobs:
+  release_config:
+    if: github.event_name == 'push' || (github.ref == 'refs/heads/main' && inputs.retry_tag != '')
+    environment: folio-release
+    runs-on: ubuntu-24.04
+    outputs:
+      public_key: ${{ steps.identity.outputs.public_key }}
+      tag: ${{ steps.source.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify the release source
+        id: source
+        env:
+          TAG: ${{ inputs.retry_tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]]
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            # Only the build workflow can differ on a retry. Never move a published tag.
+            git fetch --no-tags --depth=1 origin "refs/tags/$TAG"
+            git diff --exit-code FETCH_HEAD HEAD -- . ':(exclude).github/workflows/release.yml'
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+      - name: Verify the release identity and pass only the public key to builds
+        id: identity
+        env:
+          FOLIO_TRUST_JSON: ${{ vars.FOLIO_TRUST_JSON || secrets.FOLIO_TRUST_JSON }}
+          FOLIO_SIGNING_KEY: ${{ secrets.FOLIO_SIGNING_KEY }}
+        run: |
+          node --input-type=module <<'JS'
+          import { createPrivateKey, createPublicKey } from 'node:crypto';
+          import { appendFileSync } from 'node:fs';
+          const { FOLIO_TRUST_JSON: trust, FOLIO_SIGNING_KEY: signing, GITHUB_OUTPUT } = process.env;
+          if (!trust) throw new Error('Set FOLIO_TRUST_JSON at repository level or in folio-release');
+          if (!signing) throw new Error('Set FOLIO_SIGNING_KEY in folio-release');
+          let expected, key;
+          try { expected = JSON.parse(trust).publicKey; }
+          catch { throw new Error('FOLIO_TRUST_JSON must contain the public trust.json object'); }
+          try { key = createPublicKey(createPrivateKey(signing)); }
+          catch { throw new Error('FOLIO_SIGNING_KEY must contain the original signing.pem'); }
+          const raw = key.export({format: 'der', type: 'spki'}).subarray(-32).toString('base64');
+          if (key.asymmetricKeyType !== 'ed25519' || raw !== expected)
+            throw new Error('The signing identity does not match the trusted Ed25519 public key');
+          appendFileSync(GITHUB_OUTPUT, 'public_key=' + raw + '\n');
+          JS
   kindle:
+    needs: release_config
+    if: ${{ !cancelled() && needs.release_config.result != 'failure' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -20,10 +76,9 @@ jobs:
           node-version: 24
       - name: Prepare build and test tools
         run: |
-          rustup update stable
-          rustup default stable
-          rustup target add armv7-unknown-linux-musleabihf
           cargo install cargo-zigbuild --version 0.23.0 --locked
+          rustup toolchain install "$FOLIO_RUST" --profile minimal --component clippy,rustfmt --target armv7-unknown-linux-musleabihf
+          rustup default "$FOLIO_RUST"
           python3 -m venv "$RUNNER_TEMP/folio-tools"
           source "$RUNNER_TEMP/folio-tools/bin/activate"
           python -m pip install pillow ziglang==0.16.0
@@ -55,7 +110,7 @@ jobs:
           (cd updates-worker && npm ci && npm test && npm run check)
       - name: Package and simulate Kindle
         env:
-          FOLIO_UPDATE_PUBLIC_KEY: ${{ fromJSON(vars.FOLIO_TRUST_JSON || '{}').publicKey }}
+          FOLIO_UPDATE_PUBLIC_KEY: ${{ needs.release_config.outputs.public_key || fromJSON(vars.FOLIO_TRUST_JSON || '{}').publicKey }}
         run: |
           cargo zigbuild --locked --release --target armv7-unknown-linux-musleabihf --features kindle
           mkdir -p build
@@ -71,17 +126,18 @@ jobs:
             build/kindle
             build/documents
   mac:
+    needs: release_config
+    if: ${{ !cancelled() && needs.release_config.result != 'failure' }}
     runs-on: macos-15
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - name: Build and verify the Apple Silicon bundle
         env:
-          FOLIO_UPDATE_PUBLIC_KEY: ${{ fromJSON(vars.FOLIO_TRUST_JSON || '{}').publicKey }}
+          FOLIO_UPDATE_PUBLIC_KEY: ${{ needs.release_config.outputs.public_key || fromJSON(vars.FOLIO_TRUST_JSON || '{}').publicKey }}
         run: |
-          rustup update stable
-          rustup default stable
-          rustup target add aarch64-apple-darwin
+          rustup toolchain install "$FOLIO_RUST" --profile minimal --target aarch64-apple-darwin
+          rustup default "$FOLIO_RUST"
           bash mac/build.sh
           cp build/Mac/Folio.app/Contents/MacOS/folio-engine build/macos
           ditto -c -k --keepParent build/Mac/Folio.app build/Folio-Mac.zip
@@ -92,8 +148,10 @@ jobs:
             build/macos
             build/Folio-Mac.zip
   publish:
-    needs: [kindle, mac]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [release_config, kindle, mac]
+    if: needs.release_config.result == 'success'
+    env:
+      RELEASE_TAG: ${{ needs.release_config.outputs.tag }}
     permissions:
       contents: write
     environment: folio-release
@@ -112,11 +170,11 @@ jobs:
         env:
           FOLIO_SIGNING_KEY: ${{ secrets.FOLIO_SIGNING_KEY }}
         run: |
-          node updates-worker/scripts/release.mjs pack "${GITHUB_REF_NAME#v}" \
+          node updates-worker/scripts/release.mjs pack "${RELEASE_TAG#v}" \
             builds/kindle/kindle builds/mac/macos updates-worker/changes.txt release-out
       - name: Verify signing identity, version and prepare release assets
         env:
-          FOLIO_TRUST_JSON: ${{ vars.FOLIO_TRUST_JSON }}
+          FOLIO_TRUST_JSON: ${{ vars.FOLIO_TRUST_JSON || secrets.FOLIO_TRUST_JSON }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -129,8 +187,8 @@ jobs:
         run: |
           set -euo pipefail
           flags=(--latest)
-          if [[ "$GITHUB_REF_NAME" == *-beta.* ]]; then
+          if [[ "$RELEASE_TAG" == *-beta.* ]]; then
             flags=(--prerelease --latest=false)
           fi
-          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag "${flags[@]}" \
-            --title "Folio ${GITHUB_REF_NAME#v}" --notes-file updates-worker/changes.txt
+          gh release create "$RELEASE_TAG" dist/* --verify-tag "${flags[@]}" \
+            --title "Folio ${RELEASE_TAG#v}" --notes-file updates-worker/changes.txt
