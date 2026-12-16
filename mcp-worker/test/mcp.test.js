@@ -17,7 +17,11 @@ const origin = "https://mcp.example.test";
 const resource = origin + "/mcp";
 const key = randomBytes(32).toString("hex");
 const davPassword = randomBytes(24).toString("hex");
-const config = { compatibilityDate: "2026-06-01", modules: true, r2Buckets: { NOTES: "shared-test" } };
+const config = {
+  compatibilityDate: "2026-06-01",
+  modules: true,
+  r2Buckets: { NOTES: "shared-test" },
+};
 const bin = process.env.FOLIO_BIN;
 let mf, store, dav, reader, writer;
 
@@ -169,13 +173,71 @@ after(async () => {
   await mf?.dispose();
 });
 
-test("OAuth discovery, separate read and write grants, initialization and all tool names", async () => {
-  const challenge = await expect(await request("/mcp"), 401);
-  assert.match(challenge.headers.get("WWW-Authenticate"), /oauth-protected-resource/);
-  assert.equal(
-    (await (await request("/.well-known/oauth-protected-resource/mcp")).json()).resource,
-    resource,
-  );
+test("the public challenge, both resource discovery paths and issuer agree", async () => {
+  const metadata = "/.well-known/oauth-protected-resource";
+  for (const method of ["GET", "POST"]) {
+    const challenge = await expect(await request("/mcp", { method }), 401);
+    const advertised = /resource_metadata="([^"]+)"/.exec(
+      challenge.headers.get("WWW-Authenticate"),
+    );
+    assert.equal(advertised?.[1], origin + metadata + "/mcp");
+  }
+  const canonical = await (await expect(await request(metadata + "/mcp"), 200)).json();
+  assert.equal(canonical.resource, resource);
+  assert.deepEqual(canonical.authorization_servers, [origin]);
+  assert.deepEqual(await (await expect(await request(metadata), 200)).json(), canonical);
+  await expect(await request(metadata, { method: "HEAD" }), 200);
+  await expect(await request(metadata, { method: "OPTIONS" }), 204);
+  await expect(await request(metadata + "/other"), 404);
+  const issuer = await (
+    await expect(await request("/.well-known/oauth-authorization-server"), 200)
+  ).json();
+  assert.equal(issuer.issuer, origin);
+  assert.equal(issuer.authorization_endpoint, origin + "/authorize");
+  assert.equal(issuer.token_endpoint, origin + "/token");
+  assert.equal(issuer.registration_endpoint, origin + "/register");
+  assert(issuer.code_challenge_methods_supported.includes("S256"));
+});
+
+test("incomplete configuration identifies only the failed settings and keeps OAuth closed", async () => {
+  const invalid = "too-short-test-value";
+  for (const [setting, remove] of [
+    ["MCP_OWNER_KEY", (w) => delete w.bindings.MCP_OWNER_KEY],
+    ["MCP_OWNER_KEY", (w) => (w.bindings.MCP_OWNER_KEY = invalid)],
+    ["OAUTH_KV", (w) => delete w.kvNamespaces],
+    ["NOTES", (w) => delete w.r2Buckets],
+  ]) {
+    const options = await setup("false", key);
+    remove(options.workers[1]);
+    const incomplete = new Miniflare(options);
+    try {
+      for (const endpoint of [
+        "/mcp",
+        "/.well-known/oauth-protected-resource/mcp",
+        "/.well-known/oauth-authorization-server",
+        "/register",
+        "/authorize",
+        "/token",
+      ]) {
+        const method = ["/register", "/token", "/mcp"].includes(endpoint) ? "POST" : "GET";
+        const res = await expect(
+          await incomplete.dispatchFetch(origin + endpoint, { method }),
+          503,
+        );
+        assert.equal(res.headers.get("cache-control"), "no-store");
+        const problem = await res.text();
+        assert(problem.includes(setting));
+        for (const name of ["MCP_OWNER_KEY", "OAUTH_KV", "NOTES"])
+          if (name !== setting) assert(!problem.includes(name));
+        assert(!problem.includes(key) && !problem.includes(invalid));
+      }
+    } finally {
+      await incomplete.dispose();
+    }
+  }
+});
+
+test("Separate read and write grants, initialization and all tool names", async () => {
   const init = await rpc(reader, "initialize", {
     protocolVersion: "2025-11-25",
     capabilities: {},

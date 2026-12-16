@@ -85,14 +85,33 @@ const authorization = {
   },
 };
 
+// A missing binding used to make every discovery request fail with the same
+// generic 503. Report only static setup instructions, never a binding value.
+function configurationError(env) {
+  const problems = [];
+  if (typeof env.NOTES?.head !== "function")
+    problems.push("Bind NOTES to your existing Folio R2 bucket.");
+  if (typeof env.OAUTH_KV?.getWithMetadata !== "function")
+    problems.push("Bind OAUTH_KV to a dedicated KV namespace.");
+  if (typeof env.MCP_OWNER_KEY !== "string" || env.MCP_OWNER_KEY.trim().length < 32)
+    problems.push("Set MCP_OWNER_KEY as a Worker secret with at least 32 characters.");
+  return problems.join(" ");
+}
+
+const resourceMetadataPath = "/.well-known/oauth-protected-resource";
+
 export function authenticated(handler) {
   return {
     async fetch(req, env, ctx) {
       const url = new URL(req.url);
       if (url.protocol !== "https:" && !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname))
         return new Response("Use HTTPS.", { status: 403 });
-      if (!env.NOTES || !env.OAUTH_KV || !env.MCP_OWNER_KEY || env.MCP_OWNER_KEY.length < 32)
-        return new Response("Configure Folio MCP bindings and owner key.", { status: 503 });
+      const problem = configurationError(env);
+      if (problem)
+        return new Response(req.method === "HEAD" ? null : "Folio MCP setup required. " + problem, {
+          status: 503,
+          headers: { "Cache-Control": "no-store" },
+        });
       const provider = new OAuthProvider({
         apiRoute: "/mcp",
         apiHandler: handler,
@@ -111,6 +130,15 @@ export function authenticated(handler) {
         accessTokenTTL: 3600,
         refreshTokenTTL: 30 * 86400,
       });
+      // Some clients try the origin-level MCP discovery fallback first.
+      // Serve the same document without a redirect or a second token audience.
+      if (
+        url.pathname === resourceMetadataPath &&
+        ["GET", "HEAD", "OPTIONS"].includes(req.method)
+      ) {
+        url.pathname += "/mcp";
+        return provider.fetch(new Request(url, req), env, ctx);
+      }
       return provider.fetch(req, env, ctx);
     },
   };

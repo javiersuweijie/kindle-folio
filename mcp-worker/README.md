@@ -31,6 +31,21 @@ Use Node.js 24 LTS. Open Terminal in the folder containing this README and the *
 4. In a remote MCP client that supports OAuth, add the URL Wrangler printed with `/mcp` appended, for example `https://folio-mcp.your-name.workers.dev/mcp`. Verify the consent page's hostname and client destination. Enter the owner key there. Try **List my notebooks and show me my open tasks**.
 5. To enable all 11 tools, change `ALLOW_WRITES` to `"true"`, run `npm run deploy` again, then reconnect the client and check the write permission box. Existing read grants stay read-only. Use **… → Sync now** in Folio to see changes immediately.
 
+## If a plugin cannot discover OAuth settings
+
+Use the production HTTPS URL ending in `/mcp` and choose automatic OAuth discovery. Leave optional client credentials blank. Only enter the owner key on the Folio consent page at your Worker’s hostname.
+
+Open `https://folio-mcp.your-name.workers.dev/.well-known/oauth-protected-resource/mcp` in a browser with your actual hostname. Expect JSON with your exact MCP URL under `resource`. The same host’s `/.well-known/oauth-authorization-server` should also return JSON. An unsigned request to `/mcp` should return 401 with a sign-in challenge.
+
+If these return 503, open **Cloudflare → Workers & Pages → folio-mcp** and check the production deployment.
+
+- **Settings → Variables and Secrets** should contain a secret named `MCP_OWNER_KEY` with at least 32 characters. If missing or too short, generate a fresh value with `openssl rand -hex 32` and save it privately. Replacing a valid key revokes existing connections.
+- **Bindings** should contain `NOTES` pointing to your existing private Folio R2 bucket and `OAUTH_KV` pointing to this Worker’s dedicated KV namespace.
+
+Save and deploy the corrected settings, then retry discovery. Version 1.0.1 identifies the failed settings in the 503 response. Version 1.0.0 gives the same message for all three. You can fix either version in Cloudflare without replacing the Worker code.
+
+To upgrade the MCP Worker, preserve your existing `wrangler.toml`, including the bucket, KV binding and write policy. Run `npm ci`, `npm test` and `npm run deploy` from the MCP directory. Leave the existing secret in place.
+
 ## Tools
 
 | Name | Inputs and behavior |
