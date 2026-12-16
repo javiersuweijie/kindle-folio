@@ -631,6 +631,7 @@ impl App {
             "mdAt" if !preview => {
                 let at = value.parse::<usize>()?.min(self.entry.text.len());
                 self.entry.cursor = self.entry.text.floor_char_boundary(at);
+                self.entry.mark = None;
                 self.show("edit")
             }
             "mdEdit" => {

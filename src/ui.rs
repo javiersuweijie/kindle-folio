@@ -965,89 +965,6 @@ impl App {
     }
 }
 impl App {
-    fn visible_lines(g: &Board, e: &Entry) -> Vec<String> {
-        // Bound layout cost even for large vault notes. Only the viewport
-        // around the caret is wrapped. The original UTF-8 buffer stays intact.
-        let start = e.text.ceil_char_boundary(e.cursor.saturating_sub(4096));
-        let end = e
-            .text
-            .floor_char_boundary((e.cursor + 4096).min(e.text.len()));
-        let left = &e.text[start..e.cursor];
-        let right = &e.text[e.cursor..end];
-        let (text, mut bars) = if e.mode == "dav-pass" {
-            (
-                format!(
-                    "{}|{}",
-                    "•".repeat(left.chars().count()),
-                    "•".repeat(right.chars().count())
-                ),
-                0,
-            )
-        } else {
-            (format!("{left}|{right}"), left.matches('|').count())
-        };
-        let lines = g.wrap(&text, 673., 19., FONT);
-        let cur = lines
-            .iter()
-            .position(|line| {
-                let n = line.matches('|').count();
-                if n > bars {
-                    true
-                } else {
-                    bars -= n;
-                    false
-                }
-            })
-            .unwrap_or(0);
-        let count = if e.mode.starts_with("dav-") { 8 } else { 16 };
-        let start = cur
-            .saturating_sub(count - 4)
-            .min(lines.len().saturating_sub(count));
-        lines.into_iter().skip(start).take(count).collect()
-    }
-
-    pub fn type_rows(&mut self) -> bool {
-        if self.menu == "reader" {
-            return false;
-        }
-        if self.entry.mode == "md" {
-            return self.md_partial();
-        }
-        let Some((shift, previous)) = self.entry.frame.as_ref() else {
-            return false;
-        };
-        if !self.msg.is_empty() {
-            return false;
-        }
-        let lines = Self::visible_lines(&self.board, &self.entry);
-        let mut top = usize::MAX;
-        let mut bottom = 0;
-        for i in 0..lines.len().max(previous.len()) {
-            if lines.get(i) != previous.get(i) {
-                top = top.min(i);
-                bottom = i + 1;
-            }
-        }
-        if bottom > 0 {
-            // Exact physical boundaries prevent antialiasing a seam between rows.
-            let y = ((101. + 29. * top as f32) * K).floor() / K;
-            let y2 = ((101. + 29. * bottom as f32) * K).floor() / K;
-            let r = a(24., y, 696., y2 - y);
-            self.board.fill(r, BG);
-            for (i, line) in lines.iter().enumerate().take(bottom).skip(top) {
-                self.board
-                    .text(line, 34., 122. + 29. * i as f32, 19., FONT, BLACK);
-            }
-            self.board.publish_region(r, 2);
-        }
-        if *shift != self.entry.shift {
-            Self::letter_keys(&mut self.board, self.entry.shift, true);
-            self.board.publish_region(a(16., 670., 712., 234.), 2);
-        }
-        self.entry.frame = Some((self.entry.shift, lines));
-        true
-    }
-
     pub(crate) fn letter_keys(g: &mut Board, shifted: bool, redraw: bool) {
         if redraw {
             g.hits.retain(|(rect, cmd)| {
@@ -1073,13 +990,17 @@ impl App {
         let reset = self.reset_form();
         if reset {
             self.reset_header();
+        } else {
+            self.draw_input();
         }
         let g = &mut self.board;
         let e = &self.entry;
         if !reset {
             g.button("x", 38., 38., 24., BLACK, "close");
-            let t = g.fit(&e.title, 455., 21., BOLD);
+            let t = g.fit(&e.title, 362., 21., BOLD);
             g.text(&t, 78., 45., 21., BOLD, BLACK);
+            g.center("Select all", 526., 44., 17., BOLD, BLACK);
+            g.hit(a(457., 8., 137., 55.), "selectText");
             g.round(a(611., 16., 108., 44.), 11., BLACK, 0.);
             g.center("Done", 665., 44., 17., BOLD, 255);
             g.hit(a(610., 8., 117., 55.), "done");
@@ -1102,31 +1023,37 @@ impl App {
                 }
             }
         }
-        let lines = if reset {
-            vec![]
-        } else {
-            Self::visible_lines(g, e)
-        };
-        for (i, line) in lines.iter().enumerate() {
-            g.text(line, 34., 122. + 29. * i as f32, 19., FONT, BLACK);
-        }
         for (i, (label, key)) in [
             ("Start", "home"),
+            ("PgUp", "pageUp"),
             ("←", "left"),
             ("→", "right"),
+            ("PgDn", "pageDown"),
             ("End", "end"),
             ("Clear", "clear"),
         ]
         .iter()
         .enumerate()
         {
-            let x = 75. + 148. * i as f32;
+            let x = if reset {
+                match *key {
+                    "home" => 75.,
+                    "left" => 223.,
+                    "right" => 371.,
+                    "end" => 519.,
+                    "clear" => 667.,
+                    _ => continue,
+                }
+            } else {
+                66. + 102. * i as f32
+            };
             match *key {
                 "left" => g.icon("arrow-left", x, 615., 20., BLACK),
                 "right" => g.icon("arrow-right", x, 615., 20., BLACK),
                 _ => g.center(label, x, 621., 17., FONT, 45),
             }
-            g.hit(a(x - 68., 585., 136., 56.), *key);
+            let w = if reset { 136. } else { 100. };
+            g.hit(a(x - w / 2., 585., w, 56.), *key);
         }
         g.fill(a(0., 648., 744., 1.), 150);
         Self::letter_keys(g, e.shift, false);
@@ -1145,7 +1072,7 @@ impl App {
             g.center(k, x + w / 2., 957., 17., FONT, BLACK);
             g.hit(a(x, 918., w, 63.), cmd)
         }
-        self.entry.frame = (!reset && self.msg.is_empty()).then_some((e.shift, lines));
+        self.entry.frame = (!reset && self.msg.is_empty()).then_some(e.shift);
     }
 }
 pub fn shift(c: char) -> char {

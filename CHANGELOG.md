@@ -2,7 +2,23 @@
 
 [Download the latest release](https://github.com/javiersuweijie/kindle-folio/releases/latest) · [Installation and recovery](docs/INSTALL.md)
 
-## 0.10.2 · Pen styles and page boundaries
+## 0.10.3 · Text boxes and pen selection
+
+### Create or edit a text box
+
+Select **T** and tap the page to type. A small movement as you lift the pen no longer cancels the tap. Finger taps work too.
+
+- Drag the pen horizontally in either direction to set the box width. The height grows as you type.
+- With **T** active, tap a word in an existing box to edit it at that position. Tap **Done** to save.
+
+### Correct a title or transcription
+
+- While editing, tap between characters to move the cursor. Drag in either direction to highlight a word, sentence, or several lines. Selected text appears white on black.
+- Tap **Delete** to remove the selection, or type or paste to replace it. Tap elsewhere in the field to cancel the selection.
+- Use **Select all** to replace an entire field. For a long transcript, use **PgUp** and **PgDn** to move through the draft.
+- In the transcription preview, choose **Edit** to make corrections. **Done** returns to the preview. The handwriting stays in place until you choose **Replace ink**.
+
+## [0.10.2](https://github.com/javiersuweijie/kindle-folio/releases/tag/v0.10.2) · Pen styles and page boundaries
 
 ### Write and sketch
 

@@ -2,11 +2,6 @@
 // byte ranges, never used to rebuild the saved document.
 use super::*;
 use std::ops::Range;
-const TOP: f32 = 90.;
-const LINE: f32 = 30.;
-const ROWS: usize = 14;
-const FONT_SIZE: f32 = 19.;
-const LEFT: f32 = 35.;
 const LIMIT: usize = 256_000;
 struct Change {
     start: usize,
@@ -15,20 +10,11 @@ struct Change {
     cursor: usize,
     next: usize,
 }
-#[derive(Default, PartialEq)]
-struct Line {
-    label: String,
-    caret: Option<usize>,
-    selected: Range<usize>,
-}
 #[derive(Default)]
 pub struct Editor {
     undo: Vec<Change>,
     redo: Vec<Change>,
-    lines: Vec<Range<usize>>,
-    last: Vec<Line>,
-    anchor: Option<usize>,
-    symbols: bool,
+    pub(crate) symbols: bool,
     confirm: bool,
 }
 pub fn key(k: u32, m: u32) -> Option<&'static str> {
@@ -70,75 +56,6 @@ fn line_end(s: &str, at: usize) -> usize {
         end
     }
 }
-// Wrap a small source window around the cursor. Soft wraps are display-only.
-fn rows(g: &Board, e: &Entry) -> (Vec<Range<usize>>, usize) {
-    let start = e.text.ceil_char_boundary(e.cursor.saturating_sub(3500));
-    let start = if start == 0 {
-        0
-    } else {
-        e.text[start..e.cursor]
-            .find('\n')
-            .map_or(start, |i| start + i + 1)
-    };
-    let end = e
-        .text
-        .floor_char_boundary((e.cursor + 2400).min(e.text.len()));
-    let mut out = vec![];
-    let mut p = start;
-    for para in e.text[start..end].split('\n') {
-        let mut begin = p;
-        let mut width = 0.;
-        let s = para.strip_suffix('\r').unwrap_or(para);
-        for word in s.split_inclusive(' ') {
-            if width > 0. && width + g.width(word, FONT_SIZE, FONT) > 673. {
-                out.push(begin..p);
-                begin = p;
-                width = 0.;
-            }
-            for c in word.chars() {
-                let w = g.width(c.encode_utf8(&mut [0; 4]), FONT_SIZE, FONT);
-                if width + w > 673. {
-                    out.push(begin..p);
-                    begin = p;
-                    width = 0.;
-                }
-                width += w;
-                p += c.len_utf8();
-            }
-        }
-        out.push(begin..p);
-        p += 1 + (para.len() - s.len());
-    }
-    let cur = out
-        .partition_point(|r| r.start <= e.cursor)
-        .saturating_sub(1);
-    (out, cur)
-}
-fn place(g: &Board, s: &str, x: f32) -> usize {
-    let mut pos = LEFT;
-    for (i, c) in s.char_indices() {
-        let w = g.width(c.encode_utf8(&mut [0; 4]), FONT_SIZE, FONT);
-        if pos + w / 2. > x {
-            return i;
-        }
-        pos += w;
-    }
-    s.len()
-}
-fn draw(g: &mut Board, i: usize, line: &Line) {
-    let y = TOP + LINE * i as f32;
-    let x = |s: &str| LEFT + g.width(s, FONT_SIZE, FONT);
-    let caret = line.caret.map(|at| x(&line.label[..at]));
-    if !line.selected.is_empty() {
-        let a1 = x(&line.label[..line.selected.start]);
-        let a2 = x(&line.label[..line.selected.end]);
-        g.fill(a(a1, y + 1., a2 - a1, 27.), 201);
-    }
-    g.text(&line.label, LEFT, y + 21., FONT_SIZE, FONT, BLACK);
-    if let Some(x) = caret {
-        g.fill(a(x, y + 1., 1.6, 25.), BLACK)
-    }
-}
 fn prefix(line: &str) -> (&str, &str) {
     let rest = line.trim_start_matches([' ', '\t']);
     for p in [
@@ -160,11 +77,6 @@ fn prefix(line: &str) -> (&str, &str) {
     )
 }
 impl App {
-    fn selection(&self) -> Range<usize> {
-        let a = self.entry.cursor;
-        let b = self.vault.editor.anchor.unwrap_or(a);
-        a.min(b)..a.max(b)
-    }
     fn md_replace(&mut self, r: Range<usize>, value: &str, next: usize) -> R<()> {
         let e = &mut self.entry;
         if e.text.len() - r.len() + value.len() > LIMIT {
@@ -181,7 +93,7 @@ impl App {
         e.text.replace_range(r, value);
         e.cursor = next;
         e.shift = false;
-        ed.anchor = None;
+        e.mark = None;
         ed.redo.clear();
         ed.undo.push(change);
         while ed.undo.len() > 128
@@ -201,11 +113,11 @@ impl App {
         if self.vault.editor.confirm {
             return Ok(());
         }
-        let r = self.selection();
+        let r = self.entry.selection();
         self.md_replace(r.clone(), t, r.start + t.len())
     }
     fn md_inline(&mut self, left: &str, right: &str) -> R<()> {
-        let mut r = self.selection();
+        let mut r = self.entry.selection();
         let s = &self.entry.text;
         if r.is_empty() && s[..r.start].ends_with(left) && s[r.end..].starts_with(right) {
             return self.md_replace(
@@ -263,7 +175,7 @@ impl App {
         } else {
             "\n"
         };
-        if !self.selection().is_empty() {
+        if !self.entry.selection().is_empty() {
             return self.md_paste(newline);
         }
         let (indent, marker) = prefix(&e.text[start..end]);
@@ -286,35 +198,6 @@ impl App {
         };
         self.md_paste(&format!("{newline}{indent}{next}"))
     }
-    pub fn md_point(&mut self, p: (f32, f32), q: (f32, f32)) {
-        if self.vault.editor.lines.is_empty() {
-            return;
-        }
-        let pos = |(x, y): (f32, f32)| {
-            let i = ((y - TOP) / LINE).max(0.) as usize;
-            let lines = &self.vault.editor.lines;
-            let r = &lines[i.min(lines.len() - 1)];
-            if i >= lines.len() {
-                r.end
-            } else {
-                r.start + place(&self.board, &self.entry.text[r.clone()], x)
-            }
-        };
-        let at = pos(p);
-        let end = pos(q);
-        self.entry.cursor = end;
-        self.vault.editor.anchor = (at != end && (p.0 - q.0).hypot(p.1 - q.1) > 8.).then_some(at);
-        self.dirty = true
-    }
-    fn md_move(&mut self, dy: isize) {
-        let e = &mut self.entry;
-        let (lines, cur) = rows(&self.board, e);
-        let col = self
-            .board
-            .width(&e.text[lines[cur].start..e.cursor], FONT_SIZE, FONT);
-        let r = &lines[cur.saturating_add_signed(dy).min(lines.len() - 1)];
-        e.cursor = r.start + place(&self.board, &e.text[r.clone()], LEFT + col);
-    }
     pub fn md_action(&mut self, cmd: &str) -> R<()> {
         self.dirty = true;
         self.msg.clear();
@@ -336,22 +219,12 @@ impl App {
             }
             return Ok(());
         }
-        let r = self.selection();
         let e = &mut self.entry;
         if matches!(
             cmd,
-            "left"
-                | "right"
-                | "home"
-                | "end"
-                | "mdStart"
-                | "mdEnd"
-                | "mdUp"
-                | "mdDown"
-                | "lessRows"
-                | "moreRows"
+            "mdStart" | "mdEnd" | "mdUp" | "mdDown" | "lessRows" | "moreRows"
         ) {
-            self.vault.editor.anchor = None;
+            e.mark = None;
         }
         match cmd {
             "close" => {
@@ -364,27 +237,13 @@ impl App {
             }
             "done" => self.md_save_reader()?,
             "preview" => self.read_current(true, self.entry.cursor),
-            "left" | "right" => {
-                if cmd == "left" {
-                    e.cursor = if !r.is_empty() { r.start } else { e.left() };
-                    if e.text[e.cursor..].starts_with("\n") && e.text[..e.cursor].ends_with('\r') {
-                        e.cursor -= 1
-                    }
-                } else {
-                    e.cursor = if !r.is_empty() { r.end } else { e.right() };
-                    if e.text[..e.cursor].ends_with('\r') && e.text[e.cursor..].starts_with('\n') {
-                        e.cursor += 1
-                    }
-                }
-            }
-            "home" => e.cursor = 0,
-            "end" => e.cursor = e.text.len(),
+            "left" | "right" | "home" | "end" => e.navigate(cmd, false),
             "mdStart" => e.cursor = line_start(&e.text, e.cursor),
             "mdEnd" => e.cursor = line_end(&e.text, e.cursor),
-            "mdUp" => self.md_move(-1),
-            "mdDown" => self.md_move(1),
-            "lessRows" => self.md_move(-12),
-            "moreRows" => self.md_move(12),
+            "mdUp" => self.move_row(-1),
+            "mdDown" => self.move_row(1),
+            "lessRows" => self.move_row(-12),
+            "moreRows" => self.move_row(12),
             "shift" => e.shift = !e.shift,
             "symbols" => {
                 self.vault.editor.symbols = !self.vault.editor.symbols;
@@ -392,12 +251,12 @@ impl App {
                 e.frame = None;
             }
             "mdAll" => {
-                self.vault.editor.anchor = Some(0);
+                e.mark = Some(0);
                 e.cursor = e.text.len()
             }
             "mdUndo" | "mdRedo" => {
                 let ed = &mut self.vault.editor;
-                ed.anchor = None;
+                e.mark = None;
                 if cmd == "mdUndo" {
                     if let Some(c) = ed.undo.pop() {
                         e.text
@@ -413,20 +272,7 @@ impl App {
                 }
             }
             "del" | "forwardDel" => {
-                let mut cut = r;
-                if cut.is_empty() {
-                    if cmd == "del" {
-                        cut.start = e.left();
-                        if &e.text[cut.clone()] == "\n" && e.text[..cut.start].ends_with('\r') {
-                            cut.start -= 1
-                        }
-                    } else {
-                        cut.end = e.right();
-                        if &e.text[cut.clone()] == "\r" && e.text[cut.end..].starts_with('\n') {
-                            cut.end += 1
-                        }
-                    }
-                }
+                let cut = e.deletion(cmd == "forwardDel");
                 if !cut.is_empty() {
                     let next = cut.start;
                     self.md_replace(cut, "", next)?
@@ -486,6 +332,7 @@ impl App {
     pub fn md_save_reader(&mut self) -> R<()> {
         let copy = self.write_markdown()?;
         self.vault.editor = Default::default();
+        self.entry.mark = None;
         self.read_current(false, self.entry.cursor);
         if copy {
             self.say("Original changed · Edit saved in Recovered")
@@ -503,83 +350,8 @@ impl App {
     }
 }
 impl App {
-    fn md_lines(&mut self) -> Vec<Line> {
-        let r = self.selection();
-        let e = &self.entry;
-        let ed = &mut self.vault.editor;
-        let (lines, cur) = rows(&self.board, e);
-        // Keep tapped lines in place, even when the viewport is scrolled.
-        let previous = ed
-            .lines
-            .first()
-            .and_then(|first| lines.binary_search_by_key(&first.start, |r| r.start).ok());
-        let start = previous
-            .filter(|&old| cur >= old && cur < old + ROWS)
-            .unwrap_or_else(|| cur.saturating_sub(ROWS - 3))
-            .min(lines.len().saturating_sub(ROWS));
-        ed.lines = lines.into_iter().skip(start).take(ROWS).collect();
-        ed.lines
-            .iter()
-            .enumerate()
-            .map(|(i, range)| {
-                let label = e.text[range.clone()].to_owned();
-                let caret = (i + start == cur).then(|| (e.cursor - range.start).min(label.len()));
-                let index = |at: usize| at.saturating_sub(range.start).min(label.len());
-                let selected = if r.is_empty() {
-                    0..0
-                } else {
-                    index(r.start)..index(r.end)
-                };
-                Line {
-                    label,
-                    caret,
-                    selected,
-                }
-            })
-            .collect()
-    }
-    pub fn md_partial(&mut self) -> bool {
-        let Some((shift, _)) = self.entry.frame else {
-            return false;
-        };
-        if !self.msg.is_empty() || self.vault.editor.confirm {
-            return false;
-        }
-        let lines = self.md_lines();
-        let ed = &mut self.vault.editor;
-        let g = &mut self.board;
-        let n = ed.last.len().max(lines.len());
-        let mut top = n;
-        let mut bottom = 0;
-        for i in 0..n {
-            if lines.get(i) != ed.last.get(i) {
-                top = top.min(i);
-                bottom = i + 1
-            }
-        }
-        if bottom > 0 {
-            let r = a(
-                22.,
-                TOP + top as f32 * LINE,
-                700.,
-                (bottom - top) as f32 * LINE,
-            );
-            g.fill(r, BG);
-            for (i, line) in lines.iter().enumerate().take(bottom).skip(top) {
-                draw(g, i, line)
-            }
-            g.publish_region(r, 2);
-        }
-        if shift != self.entry.shift && !ed.symbols {
-            Self::letter_keys(g, self.entry.shift, true);
-            g.publish_region(a(16., 670., 712., 234.), 2);
-        }
-        ed.last = lines;
-        self.entry.frame = Some((self.entry.shift, vec![]));
-        true
-    }
     pub fn md_keyboard(&mut self) {
-        let lines = self.md_lines();
+        self.draw_input();
         let e = &mut self.entry;
         let ed = &mut self.vault.editor;
         let g = &mut self.board;
@@ -601,11 +373,6 @@ impl App {
         g.center("Save", 665., 45., 18., BOLD, 255);
         g.hit(a(604., 8., 123., 59.), "done");
         g.fill(a(0., 76., 744., 1.), 154);
-        g.hit(a(16., TOP - 6., 712., 430.), "mdCaret");
-        for (i, line) in lines.iter().enumerate() {
-            draw(g, i, line)
-        }
-        ed.last = lines;
         g.fill(a(0., 520., 744., 1.), 156);
         for (i, (label, cmd)) in [
             ("H", "mdHeading"),
@@ -727,6 +494,6 @@ impl App {
                 g.hit(r, cmd)
             }
         }
-        e.frame = (!ed.confirm && self.msg.is_empty()).then_some((e.shift, vec![]))
+        e.frame = (!ed.confirm && self.msg.is_empty()).then_some(e.shift)
     }
 }

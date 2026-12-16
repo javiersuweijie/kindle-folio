@@ -114,7 +114,10 @@ with tempfile.TemporaryDirectory() as d, ThreadingHTTPServer(("127.0.0.1",0),Fix
         wait_for("inkReview")
         assert ask(tap(19,300)+tap(461,36))["menu"]=="inkReview" and items()==original
         assert ask(tap(372,800))["menu"]=="edit"
-        assert ask(paste("。")+tap(665,40))["menu"]=="inkReview"
+        # Insert at a tapped caret, then drag across the inserted text
+        # and delete it. The original UTF-8 transcript must be intact.
+        edit = tap(35,114)+paste("Hello")+pen("down",35,114)+pen("move",81,115)+pen("up",81,115)
+        assert ask(edit+tap(503,950)+tap(658,144)+paste("。")+tap(665,40))["menu"]=="inkReview"
         assert ask(tap(550,800))["items"]==4
         changed=items()
         assert changed[-1]["kind"]=="text" and changed[-1]["text"]==answer+"。",changed

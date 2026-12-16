@@ -9,15 +9,23 @@ pub struct Entry {
     pub cursor: usize,
     pub shift: bool,
     pub original: String,
-    pub frame: Option<(bool, Vec<String>)>,
+    pub frame: Option<bool>,
+    pub lines: Vec<typing::Line>,
+    pub mark: Option<usize>,
+    pub box_width: Option<f32>,
 }
 impl Entry {
     pub fn insert(&mut self, text: &str) {
-        self.text.insert_str(self.cursor, text);
-        self.cursor += text.len();
+        let r = self.selection();
+        self.cursor = r.start + text.len();
+        self.text.replace_range(r, text);
+        self.mark = None;
         self.shift = false;
     }
     pub fn left(&self) -> usize {
+        if self.text[..self.cursor].ends_with("\r\n") {
+            return self.cursor - 2;
+        }
         self.text[..self.cursor]
             .char_indices()
             .next_back()
@@ -25,6 +33,9 @@ impl Entry {
             .unwrap_or(0)
     }
     pub fn right(&self) -> usize {
+        if self.text[self.cursor..].starts_with("\r\n") {
+            return self.cursor + 2;
+        }
         self.text[self.cursor..]
             .chars()
             .next()
@@ -68,6 +79,7 @@ pub(crate) struct Drag {
     sel: Option<usize>,
     finger: bool,
     threshold: f32,
+    caret: Option<usize>,
 }
 pub struct App {
     pub board: Board,
@@ -640,7 +652,10 @@ impl App {
         } else {
             0.65
         };
+        let caret =
+            (cmd.as_deref() == Some("caret")).then(|| self.entry.index_at(&self.board, x, y));
         self.drag = Some(Drag {
+            caret,
             since: Instant::now(),
             cancelled: false,
             threshold,
@@ -715,11 +730,27 @@ impl App {
         let dy = y - d.start.1;
         let (u, w) = self.view.from(x, y);
         if let Some(cmd) = &d.cmd {
-            if cmd == "mdCaret" {
-                if up {
-                    self.md_point(d.start, (x, y));
-                } else {
-                    self.drag = Some(d)
+            if let Some(start) = d.caret {
+                if self.menu != "edit" || self.reset_form() {
+                    return Ok(());
+                }
+                d.moved |= dx.hypot(dy) >= 3.5;
+                if up || d.moved {
+                    let e = &mut self.entry;
+                    let end = if d.moved {
+                        e.index_at(&self.board, x, y)
+                    } else {
+                        start
+                    };
+                    let mark = (start != end).then_some(start);
+                    if e.cursor != end || e.mark != mark {
+                        e.cursor = end;
+                        e.mark = mark;
+                        self.dirty = true;
+                    }
+                }
+                if !up {
+                    self.drag = Some(d);
                 }
                 return Ok(());
             }
@@ -747,7 +778,22 @@ impl App {
             }
             return Ok(());
         }
+        // Text has its own placement gesture. Even a tiny pen movement
+        // used to route a tap to the drag path, which had no text handler.
+        // Let a finger tap place text, but keep finger swipes for navigation.
         let moved = dx.hypot(dy) > d.threshold;
+        if d.tool == 5 || (self.tool == 5 && d.tool == 1 && d.finger && !d.moved && !moved) {
+            if !up {
+                self.drag = Some(d);
+                return Ok(());
+            }
+            let (sx, sy) = d.view.from(d.start.0, d.start.1);
+            if !self.b().is_pdf() && !SHEET.has(sx, sy) {
+                return Ok(());
+            }
+            self.place_text((sx, sy), (u, w), dx.abs() >= 16.);
+            return Ok(());
+        }
         if !d.moved && !moved {
             if !up {
                 self.drag = Some(d);
@@ -776,10 +822,6 @@ impl App {
                     self.checkpoint();
                     self.erase((x, y), (x, y));
                     self.save()?;
-                }
-                5 => {
-                    self.anchor = (u, w);
-                    self.edit("text", "Add text", "")
                 }
                 6 => self.show("shapes"),
                 _ => {
@@ -903,6 +945,60 @@ impl App {
             self.drag = Some(d)
         }
         Ok(())
+    }
+    fn place_text(&mut self, (x, y): (f32, f32), (u, w): (f32, f32), drag: bool) {
+        if !drag {
+            // A text item's wrap width often extends through empty paper.
+            // Only a tap on the written portion should reopen it.
+            let hit = self
+                .b()
+                .items()
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(i, o)| {
+                    if o.kind != "text" || !o.rect.has(x, y) || o.size <= 0. {
+                        return None;
+                    }
+                    let row = ((y - o.rect.y) / (1.34 * o.size)) as usize;
+                    let lines = self.board.wrap(&o.text, o.rect.w, o.size, FONT);
+                    let line = lines.get(row)?;
+                    let dx = x - o.rect.x;
+                    if dx > self.board.width(line, o.size, FONT) + 6. {
+                        return None;
+                    }
+                    let mut at = 0;
+                    for prior in &lines[..row] {
+                        at += prior.len();
+                        if o.text[at..].starts_with('\n') {
+                            at += 1;
+                        }
+                    }
+                    Some((
+                        i,
+                        at + typing::nearest(&self.board, line, dx, o.size, false),
+                    ))
+                });
+            if let Some((i, at)) = hit {
+                self.sel = Some(i);
+                self.edit("editItem", "Edit text", &self.b().items()[i].text.clone());
+                self.entry.cursor = at;
+                return;
+            }
+        }
+        self.sel = None;
+        self.edit("text", "Add text", "");
+        if drag {
+            let (right, bottom) = if self.b().is_pdf() {
+                (u, w)
+            } else {
+                (u.clamp(0., SHEET.w), w.clamp(0., SHEET.h))
+            };
+            self.anchor = (x.min(right), y.min(bottom));
+            self.entry.box_width = Some((x - right).abs().clamp(48., SHEET.w));
+        } else {
+            self.anchor = (x, y);
+        }
     }
     fn group_delta(&self, dx: f32, dy: f32) -> (f32, f32) {
         if !self.b().is_pdf() {
@@ -1132,18 +1228,25 @@ impl App {
         if self.menu == "edit" && !matches!(cmd, "done" | "close") {
             let e = &mut self.entry;
             match key {
-                "left" => e.cursor = e.left(),
-                "right" => e.cursor = e.right(),
-                "home" => e.cursor = 0,
-                "end" => e.cursor = e.text.len(),
+                "left" | "right" | "home" | "end" => e.navigate(key, false),
+                "up" => self.move_row(-1),
+                "down" => self.move_row(1),
+                "pageUp" => self.move_row(-12),
+                "pageDown" => self.move_row(12),
+                "selectText" => {
+                    e.mark = Some(0);
+                    e.cursor = e.text.len();
+                }
                 "clear" => {
                     e.text.clear();
+                    e.mark = None;
                     e.cursor = 0
                 }
-                "del" => {
-                    let l = e.left();
-                    e.text.drain(l..e.cursor);
-                    e.cursor = l;
+                "del" | "forwardDel" => {
+                    let r = e.deletion(key == "forwardDel");
+                    e.cursor = r.start;
+                    e.text.replace_range(r, "");
+                    e.mark = None;
                 }
                 "return" => {
                     if matches!(e.mode.as_str(), "text" | "editItem" | "inkDraft") {
@@ -1499,8 +1602,15 @@ impl App {
             }
             "text" => {
                 let (x, y) = self.anchor;
-                let x = x.min(550.);
-                let width = (708. - x).max(158.);
+                let width = self
+                    .entry
+                    .box_width
+                    .unwrap_or_else(|| (708. - x).clamp(100., 708.));
+                let x = if self.b().is_pdf() {
+                    x
+                } else {
+                    x.min(SHEET.w - width)
+                };
                 let height = 28. * self.board.wrap(t, width, 20., FONT).len() as f32;
                 self.append(Item::at("text", a(x, y, width, height), t, 20.))?;
                 self.tool = 2
@@ -1606,6 +1716,19 @@ impl App {
             return self.action("back");
         }
         if self.menu == "edit" {
+            if !self.reset_form() && m & 2 != 0 && matches!(k, 102 | 105..=107) {
+                self.entry.navigate(
+                    match k {
+                        102 => "home",
+                        105 => "left",
+                        106 => "right",
+                        _ => "end",
+                    },
+                    true,
+                );
+                self.dirty = true;
+                return Ok(());
+            }
             if let Some(c) = ch {
                 if m & 1 == 0 {
                     return self.action(&format!(
@@ -1615,7 +1738,13 @@ impl App {
                 }
             }
             return self.action(match k {
+                30 if m & 1 != 0 && !self.reset_form() => "selectText",
                 14 => "del",
+                111 => "forwardDel",
+                103 => "up",
+                108 => "down",
+                104 => "pageUp",
+                109 => "pageDown",
                 28 if m & 1 != 0 => "done",
                 28 => "return",
                 57 => "space",

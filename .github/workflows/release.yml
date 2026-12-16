@@ -101,7 +101,7 @@ jobs:
           cargo test --locked --release
           cargo build --locked --release
           export FOLIO_BIN="$PWD/target/release/folio"
-          for suite in shapes pens lasso editor markdown international eink pdf_view trash vault; do
+          for suite in shapes pens text_edit lasso editor markdown international eink pdf_view trash vault; do
             python3 "tests/$suite.py" "$FOLIO_BIN"
           done
           (cd worker && npm ci && npm test)

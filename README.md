@@ -26,6 +26,10 @@ At 100% the paper fills one Scribe screen. Zoom in to pan or zoom out to see the
 
 Tap the selected **Pen** again to pick a width and style. Press harder with **Graphite pencil** to shade, write faster with **Fountain pen** to draw finer lines, or layer **Felt marker** strokes to darken them. The highlighter stays on its own button.
 
+### Text boxes and corrections
+
+Select **T** and tap the page to type, or drag the pen to set a width. Tap existing text with **T** to edit it. Inside a title, text box, or transcription editor, tap to place the cursor. Drag across text to select it, then tap **Delete** or type a replacement. Use **Done** to save the edit.
+
 ## Try it
 
 1. **Move some handwriting.** Open *The creative loop*, choose the lasso beside the arrow and draw around a few words. Drag the selection, delete it or choose **Transcribe**. Review and edit the draft before replacing the ink.

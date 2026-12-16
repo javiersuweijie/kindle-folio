@@ -26,6 +26,7 @@ mod reset;
 mod selection;
 mod store;
 mod trash;
+mod typing;
 mod ui;
 mod updates;
 mod vault;
@@ -479,7 +480,7 @@ impl App {
                 p.next().unwrap_or("0").parse()?,
                 p.next().unwrap_or("0").parse()?,
             )?,
-            "paste" if self.menu == "edit" => {
+            "paste" if self.menu == "edit" && self.drag.is_none() => {
                 let hex = p.next().unwrap_or("");
                 if hex.len() <= 512000 && hex.is_ascii() && hex.len().is_multiple_of(2) {
                     let bytes = (0..hex.len())

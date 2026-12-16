@@ -1,5 +1,5 @@
-Tap the active pen to choose a style and width.
-Press harder for darker graphite shading.
-Write faster for finer fountain pen strokes.
-Layer felt marker strokes to deepen the shade.
-Zoom out to see the edges of each notebook page.
+Text boxes open even if the pen moves during a tap.
+Drag with Text to set the box width.
+Tap a title or transcript while editing to move the cursor.
+Drag across text, then tap Delete or type a replacement.
+Use Select all to replace an entire field.
