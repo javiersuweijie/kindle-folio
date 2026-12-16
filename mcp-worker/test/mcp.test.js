@@ -32,7 +32,7 @@ async function expect(res, status) {
   assert.equal(res.status, status, res.status === status ? undefined : await res.text());
   return res;
 }
-async function login(write) {
+async function beginLogin() {
   const redirect_uri = "http://127.0.0.1:25252/callback";
   const reg = await expect(
     await request("/register", {
@@ -62,6 +62,9 @@ async function login(write) {
     scope: "folio:read",
   });
   const prompt = await expect(await request("/authorize?" + auth), 200);
+  // This test client supplies Origin manually. Browsers send "null" instead
+  // when a form is served with Referrer-Policy: no-referrer.
+  assert.equal(prompt.headers.get("Referrer-Policy"), "strict-origin");
   const html = await prompt.text();
   assert.match(html, /127\.0\.0\.1/);
   const handle = /name="handle" value="([^"]+)"/.exec(html)[1];
@@ -70,8 +73,12 @@ async function login(write) {
     Cookie: prompt.headers.get("set-cookie").split(";")[0],
     "Content-Type": "application/x-www-form-urlencoded",
   };
+  return { handle, headers, client_id, redirect_uri, verifier };
+}
+async function login(write) {
+  const { handle, headers, client_id, redirect_uri, verifier } = await beginLogin();
   const form = { handle, decision: "approve", ...(write && { write: "yes" }) };
-  await expect(
+  const wrong = await expect(
     await request("/authorize", {
       method: "POST",
       headers,
@@ -79,6 +86,7 @@ async function login(write) {
     }),
     403,
   );
+  assert.match(await wrong.text(), /Incorrect owner key/);
   const approved = await expect(
     await request("/authorize", {
       method: "POST",
@@ -87,6 +95,7 @@ async function login(write) {
     }),
     302,
   );
+  assert.equal(approved.headers.get("Referrer-Policy"), "no-referrer");
   const back = new URL(approved.headers.get("location"));
   assert.equal(back.searchParams.get("state"), "test-state");
   const token = await expect(
@@ -171,6 +180,30 @@ before(async () => {
 });
 after(async () => {
   await mf?.dispose();
+});
+
+test("consent requires a same-origin form and cancellation returns without a code", async () => {
+  const { handle, headers, redirect_uri } = await beginLogin();
+  const cancel = (headers) =>
+    request("/authorize", {
+      method: "POST",
+      headers,
+      body: new URLSearchParams({ handle, decision: "deny" }),
+    });
+  for (const sentOrigin of [null, "null", "https://other.example.test"]) {
+    const invalid = new Headers(headers);
+    if (sentOrigin === null) invalid.delete("Origin");
+    else invalid.set("Origin", sentOrigin);
+    const refused = await expect(await cancel(invalid), 403);
+    assert.match(await refused.text(), /could not verify this form/);
+  }
+  const denied = await expect(await cancel(headers), 302);
+  assert.equal(denied.headers.get("Referrer-Policy"), "no-referrer");
+  const back = new URL(denied.headers.get("location"));
+  assert.equal(back.origin + back.pathname, redirect_uri);
+  assert.equal(back.searchParams.get("error"), "access_denied");
+  assert.equal(back.searchParams.get("state"), "test-state");
+  assert.equal(back.searchParams.has("code"), false);
 });
 
 test("the public challenge, both resource discovery paths and issuer agree", async () => {

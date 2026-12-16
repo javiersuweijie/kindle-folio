@@ -42,7 +42,9 @@ const authorization = {
         const prompt = await api.beginConsent(request);
         prompt.headers.set("Content-Type", "text/html; charset=utf-8");
         prompt.headers.set("Cache-Control", "no-store");
-        prompt.headers.set("Referrer-Policy", "no-referrer");
+        // no-referrer turns the browser's form POST Origin into "null".
+        // Keep the origin check below without forwarding the OAuth query string.
+        prompt.headers.set("Referrer-Policy", "strict-origin");
         return new Response(consent(details, prompt.handle, env.ALLOW_WRITES === "true"), {
           headers: prompt.headers,
         });
@@ -52,12 +54,16 @@ const authorization = {
         req.headers.get("Origin") !== url.origin ||
         !req.headers.get("Content-Type")?.startsWith("application/x-www-form-urlencoded")
       ) {
-        return new Response("Use the authorization form.", { status: 403 });
+        return new Response(
+          "Folio could not verify this form submission. Restart the connection from your MCP client in a new browser tab.",
+          { status: 403, headers: { "Cache-Control": "no-store" } },
+        );
       }
       const form = await req.formData();
       const handle = String(form.get("handle"));
       if (form.get("decision") !== "approve") {
         const denied = await api.denyConsent(req, handle);
+        denied.headers.set("Referrer-Policy", "no-referrer");
         return new Response(null, { status: 302, headers: denied.headers });
       }
       const expected = await hash(env.MCP_OWNER_KEY);
@@ -75,6 +81,7 @@ const authorization = {
         props: { owner: await ownerVersion(env), write },
       });
       approved.headers.set("Location", redirectTo);
+      approved.headers.set("Referrer-Policy", "no-referrer");
       return new Response(null, { status: 302, headers: approved.headers });
     } catch (err) {
       if (!(err instanceof AuthorizationError)) throw err;

@@ -28,7 +28,7 @@ const page = z.int().min(1).max(20000).describe("One-based page number.");
 const text = (message) => ({ type: "text", text: message });
 
 function serverFor(store, canWrite) {
-  const server = new McpServer({ name: "folio", version: "1.0.1" });
+  const server = new McpServer({ name: "folio", version: "1.0.2" });
   function register(name, description, fields, run, write = false) {
     if (write && !canWrite) return;
     server.registerTool(

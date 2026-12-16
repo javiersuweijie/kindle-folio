@@ -4,6 +4,23 @@ A standalone Cloudflare Worker for connecting an MCP client to a synced Folio li
 
 **The two Workers share the same private R2 data.** The separate deployment protects the sync service from code changes. Approved MCP writes go into the real vault and reach linked devices on sync. Keep an independent backup. Start with read-only access or a test bucket.
 
+## Upgrade an existing Worker to 1.0.2
+
+If you see **Use the authorization form** after pressing Connect, the old consent page could cause the browser to omit the expected origin. Folio rejected that request before checking the key. Version 1.0.2 fixes the browser submission and keeps the origin check.
+
+1. Copy your existing MCP Worker's `wrangler.toml` into the extracted 1.0.2 directory, replacing the example. Check the Worker name, R2 bucket, OAuth KV namespace and write setting against the existing deployment. Keep the current `MCP_OWNER_KEY`.
+2. In Terminal, open the 1.0.2 directory and run the following with Node.js 24.
+
+   ```sh
+   npm ci
+   npm test
+   npx wrangler whoami
+   npm run deploy
+   ```
+
+   Confirm you have the right account before deploying. If signed out, run `npx wrangler login` first.
+3. Close the previous consent page and start a new connection in the plugin using the same HTTPS URL ending in `/mcp`. Enter the key only on your Worker’s consent page. Approve read-only access first and try listing notebooks.
+
 ## Deploy from a Mac
 
 Use Node.js 24 LTS. Open Terminal in the folder containing this README and the **folio-mcp** `wrangler.toml`.
@@ -42,9 +59,7 @@ If these return 503, open **Cloudflare → Workers & Pages → folio-mcp** and c
 - **Settings → Variables and Secrets** should contain a secret named `MCP_OWNER_KEY` with at least 32 characters. If missing or too short, generate a fresh value with `openssl rand -hex 32` and save it privately. Replacing a valid key revokes existing connections.
 - **Bindings** should contain `NOTES` pointing to your existing private Folio R2 bucket and `OAUTH_KV` pointing to this Worker’s dedicated KV namespace.
 
-Save and deploy the corrected settings, then retry discovery. Version 1.0.1 identifies the failed settings in the 503 response. Version 1.0.0 gives the same message for all three. You can fix either version in Cloudflare without replacing the Worker code.
-
-To upgrade the MCP Worker, preserve your existing `wrangler.toml`, including the bucket, KV binding and write policy. Run `npm ci`, `npm test` and `npm run deploy` from the MCP directory. Leave the existing secret in place.
+Save and deploy the corrected settings, then retry discovery. Version 1.0.1 and later identify the failed settings in the 503 response. Version 1.0.0 gives the same message for all three.
 
 ## Tools
 
