@@ -1,4 +1,4 @@
-// Folio 0.9.0 for Apple Silicon, December 2026. GPL-3.0-or-later.
+// Folio for Apple Silicon. GPL-3.0-or-later.
 // The AppKit process never shares the pen engine's event loop or its PDF subprocesses.
 #if __has_include(<Cocoa/Cocoa.h>)
 #import <Cocoa/Cocoa.h>
@@ -105,7 +105,8 @@ static NSRect fit(NSRect r,double width,double height){
     if(touching) snprintf(buf,sizeof buf,"touch %s %d %d\n",phase,x,y);
     else{
         double pressure=e && [e subtype]==NSEventSubtypeTabletPoint ? fmax(.03,fmin(1,[e pressure])):.58;
-        snprintf(buf,sizeof buf,"pen %s %d %d %.4f\n",phase,x,y,pressure);
+        if(e) snprintf(buf,sizeof buf,"pen %s %d %d %.4f %u\n",phase,x,y,pressure,(unsigned)(unsigned long long)([e timestamp]*1000.0));
+        else snprintf(buf,sizeof buf,"pen %s %d %d %.4f\n",phase,x,y,pressure);
     }
     sendInput(buf);
 }
@@ -197,8 +198,11 @@ static NSMenu* submenu(NSMenu *bar,NSString *title){
     [app setMainMenu:bar];[app setWindowsMenu:win];
 }
 -(void)help:(id)sender{
-    message(@"Folio 0.9.0 for Apple Silicon", @"Drag to write. Click a PDF link to follow it. Zoom in before panning a PDF. Right-drag to pan. Click Reset to fit the page. Press Tab for your library, or use File to import a PDF and reveal your Folio folder.\n\nGPL-3.0-or-later.");
-
+    NSString *version=[[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+    message([NSString stringWithFormat:@"Folio %@ for Apple Silicon",version],
+            @"Drag to write. Click the selected pen to change its style or width.\n\n"
+             "Zoom in and right-drag to pan. Click the zoom percentage to reset the page. Click a PDF link to follow it.\n\n"
+             "Press Tab to open your library. Use File to import a PDF or reveal your Folio folder.\n\nGPL-3.0-or-later.");
 }
 -(void)folder:(id)sender{[[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:root]];}
 -(void)setup:(id)sender{

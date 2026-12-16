@@ -7,12 +7,70 @@ pub struct Area {
     pub w: f32,
     pub h: f32,
 }
+pub const SHEET: Area = Area {
+    x: 0.,
+    y: 0.,
+    w: W as f32 / K,
+    h: H as f32 / K,
+};
 pub fn a(x: f32, y: f32, w: f32, h: f32) -> Area {
     Area { x, y, w, h }
 }
+pub fn union(p: Area, q: Area) -> Area {
+    let (x, y) = (p.x.min(q.x), p.y.min(q.y));
+    a(
+        x,
+        y,
+        (p.x + p.w).max(q.x + q.w) - x,
+        (p.y + p.h).max(q.y + q.h) - y,
+    )
+}
+
 impl Area {
     pub fn has(self, x: f32, y: f32) -> bool {
         x >= self.x && y >= self.y && x <= self.x + self.w && y <= self.y + self.h
+    }
+    // Clip the centerline, including oblique exits and re-entry. A stroke
+    // outside the sheet must never turn into a line running along its edge.
+    pub fn clip(self, p: Pt, q: Pt) -> Option<(Pt, Pt)> {
+        let (mut lo, mut hi) = (0f32, 1f32);
+        for (i, min, max) in [(0, self.x, self.x + self.w), (1, self.y, self.y + self.h)] {
+            let d = q[i] - p[i];
+            if d == 0. {
+                if p[i] < min || p[i] > max {
+                    return None;
+                }
+                continue;
+            }
+            let (a, b) = ((min - p[i]) / d, (max - p[i]) / d);
+            lo = lo.max(a.min(b));
+            hi = hi.min(a.max(b));
+            if lo > hi {
+                return None;
+            }
+        }
+        let at = |t: f32| {
+            let mut pt: Pt = if t == 0. {
+                p
+            } else if t == 1. {
+                q
+            } else {
+                std::array::from_fn(|i| p[i] + t * (q[i] - p[i]))
+            };
+            pt[0] = pt[0].clamp(self.x, self.x + self.w);
+            pt[1] = pt[1].clamp(self.y, self.y + self.h);
+            pt
+        };
+        Some((at(lo), at(hi)))
+    }
+    pub fn limit_shift(self, dx: f32, dy: f32) -> (f32, f32) {
+        // Allow an oversized legacy object to move back towards the page.
+        let axis =
+            |p: f32, len: f32, max: f32, d: f32| d.clamp((-p).min(0.), (max - p - len).max(0.));
+        (
+            axis(self.x, self.w, SHEET.w, dx),
+            axis(self.y, self.h, SHEET.h, dy),
+        )
     }
     pub fn grow(self, t: f32) -> Self {
         a(self.x - t, self.y - t, self.w + 2. * t, self.h + 2. * t)
@@ -53,6 +111,18 @@ impl View {
         let (x, y) = self.to(b.x, b.y);
         a(x, y, b.w * self.z, b.h * self.z)
     }
+    pub fn bound(&mut self) {
+        let bound = |pos: f32, len: f32| {
+            let spare = len * (1. - self.z);
+            if spare >= 0. {
+                spare / 2.
+            } else {
+                pos.clamp(spare, 0.)
+            }
+        };
+        self.dx = bound(self.dx, SHEET.w);
+        self.dy = bound(self.dy, SHEET.h);
+    }
     pub fn zoom(&mut self, z: f32) {
         let (x, y) = self.from(372., 496.);
         self.z = z.clamp(0.5, 4.);
@@ -64,6 +134,8 @@ pub type Pt = [f32; 3];
 #[derive(Clone, Serialize, Deserialize, Debug, Default)]
 #[serde(default)]
 pub struct Item {
+    #[serde(skip_serializing_if = "Brush::plain")]
+    pub brush: Brush,
     pub kind: String,
     pub rect: Area,
     pub points: Vec<Pt>,
@@ -102,8 +174,15 @@ impl Item {
         };
         self.points.push(p)
     }
+    pub fn footprint(&self) -> f32 {
+        if self.kind == "pen" {
+            self.size * self.brush.radius(1.)
+        } else {
+            self.size.min(24.) * 0.5
+        }
+    }
     pub fn hit(&self, x: f32, y: f32, r: f32) -> bool {
-        let radius = r + self.size.min(24.) / 2.;
+        let radius = r + self.footprint();
         if !self.rect.grow(radius).has(x, y) {
             return false;
         }
@@ -189,6 +268,17 @@ impl Book {
     }
     pub fn items_mut(&mut self) -> &mut Vec<Item> {
         &mut self.pages[self.pos].items
+    }
+    // Older versions allowed ink anywhere on the canvas. Offer a reversible
+    // fit on the affected page instead of rewriting notebooks on open.
+    pub fn overflow(&self) -> Option<Area> {
+        if self.is_pdf() {
+            return None;
+        }
+        let bounds = self.items().iter().map(|o| o.rect).reduce(union)?;
+        let fits = SHEET.grow(0.001);
+        (!fits.has(bounds.x, bounds.y) || !fits.has(bounds.x + bounds.w, bounds.y + bounds.h))
+            .then_some(bounds)
     }
     pub fn is_pdf(&self) -> bool {
         self.pages[self.pos].pdf.is_some()

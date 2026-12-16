@@ -9,6 +9,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 mod app;
+mod brush;
 mod connection;
 mod dav;
 mod glyphs;
@@ -29,6 +30,7 @@ mod ui;
 mod updates;
 mod vault;
 use app::*;
+use brush::*;
 use model::*;
 use paint::*;
 
@@ -470,7 +472,8 @@ impl App {
                 let x = p.next().ok_or("No X")?.parse::<f32>()? / K;
                 let y = p.next().ok_or("No Y")?.parse::<f32>()? / K;
                 let pr = p.next().unwrap_or("0.5").parse::<f32>()?.clamp(0., 1.);
-                self.contact(phase, x, y, pr, op == "touch", op == "rubber")?
+                let time = p.next().and_then(|s| s.parse::<u32>().ok());
+                self.contact(phase, [x, y, pr], time, op == "touch", op == "rubber")?
             }
             "key" => self.key(
                 p.next().unwrap_or("0").parse()?,
@@ -505,7 +508,7 @@ impl App {
             "shot" => self.board.pix.save_png(&s[5..])?,
             "state" => println!(
                 "{}",
-                json!({"engine":updates::ENGINE,"title":self.b().title,"vault":self.vault.dir,"mdPage":self.vault.reader.page+1,"mdPages":self.vault.reader.pages.len(),"mdFile":if self.entry.mode=="md"{&self.entry.title}else{""},"mdCursor":self.entry.cursor,"page":self.b().pos+1,"pages":self.b().pages.len(),"items":self.b().items().len(),"web":self.pdf.as_ref().map(|p|&p.web),"links":self.pdf.as_ref().map(|p|&p.links),"menu":self.menu,"selected":self.library.selected.len(),"confirm":self.library.confirm,"pending":self.library.bin.outbox.len(),"status":self.msg,"lasso":self.lasso.bounds(),"lassoPanel":self.lasso.panel(self.view),"bookId":self.b().id,"dx":self.view.dx,"dy":self.view.dy,"zoom":self.view.z,"back":self.back.len()})
+                json!({"engine":updates::ENGINE,"brush":self.brush,"width":self.size,"title":self.b().title,"vault":self.vault.dir,"mdPage":self.vault.reader.page+1,"mdPages":self.vault.reader.pages.len(),"mdFile":if self.entry.mode=="md"{&self.entry.title}else{""},"mdCursor":self.entry.cursor,"page":self.b().pos+1,"pages":self.b().pages.len(),"items":self.b().items().len(),"web":self.pdf.as_ref().map(|p|&p.web),"links":self.pdf.as_ref().map(|p|&p.links),"menu":self.menu,"selected":self.library.selected.len(),"confirm":self.library.confirm,"pending":self.library.bin.outbox.len(),"status":self.msg,"lasso":self.lasso.bounds(),"lassoPanel":self.lasso.panel(self.view),"bookId":self.b().id,"dx":self.view.dx,"dy":self.view.dy,"zoom":self.view.z,"back":self.back.len()})
             ),
             _ => {}
         }

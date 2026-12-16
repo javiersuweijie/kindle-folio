@@ -66,7 +66,7 @@ static void ready(void){
     assert(!"update fence stalled");
 }
 static int point(int type,int code,int value){
-    int out[5];
+    int out[6];
     return consume(&src[0],0,(struct input_event){.type=type,.code=code,.value=value},out);
 }
 static void events(void){
@@ -92,12 +92,13 @@ static void events(void){
     struct input_event curve[164]={0};
     curve[0]=(struct input_event){.type=EV_KEY,.code=BTN_TOUCH,.value=1};
     curve[1]=(struct input_event){.type=EV_SYN};
+    curve[1].time.tv_sec=5;curve[1].time.tv_usec=342000;
     for(int i=1;i<=80;i++)
         curve[i*2]=(struct input_event){.type=EV_ABS,.code=ABS_X,.value=i*2};
     curve[162]=(struct input_event){.type=EV_KEY,.code=BTN_TOUCH,.value=0};
     assert(write(fds[1],curve,sizeof curve)==sizeof curve);
-    int out[5];
-    assert(folio_input(out,1)==1);
+    int out[6];
+    assert(folio_input(out,1)==1 && out[5]==5342);
     for(int i=1;i<=80;i++)assert(folio_input(out,1)==2 && out[0]==i*2);
     assert(folio_input(out,1)==3);
     close(fds[0]);close(fds[1]);s->fd=-1;
@@ -132,7 +133,7 @@ static void input_routing(void){
     assert(!point(EV_SYN,SYN_REPORT,0));
     point(EV_KEY,BTN_TOUCH,0);
     assert(!point(EV_SYN,SYN_REPORT,0));
-    int out[5];
+    int out[6];
     src[1].suppressed=1;
     struct input_event syn={.type=EV_SYN,.code=SYN_REPORT};
     struct input_event contact={.type=EV_ABS,.code=ABS_MT_TRACKING_ID,.value=1};
@@ -162,7 +163,7 @@ static void test_handoff(void){
     assert(write(fd,canvas,sizeof canvas)==sizeof canvas);
     close(fd);
     memset(mem,26,sizeof canvas);
-    int out[5];
+    int out[6];
     assert(consume(&src[2],2,(struct input_event){.type=EV_KEY,.code=KEY_POWER,.value=1},out)==6);
     handoff();
     assert(marker==before+1 && mem[0]==26 && access(saved,F_OK)!=0);

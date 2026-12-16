@@ -22,6 +22,6 @@ with tempfile.TemporaryDirectory() as tmp:
     view=[(s['zoom'],s['dx'],s['dy'],s['page']) for s in map(json.loads,run.stdout.splitlines())]
     fit=(1,0,0,1)
     zoom=[(1.25,-73,-224,1),(1.25,-53,-284,1)]
-    expected=[(1,20,-100,1),(1,40,-160,1)]+[fit]*4+(zoom+[fit])*2+[(.75,93,124,1)]*2+[fit,fit,(1,0,0,2)]
+    expected=[fit]*6+(zoom+[fit])*2+[(.75,93,124,1)]*2+[fit,fit,(1,0,0,2)]
     assert view==expected,(view,expected)
-    print("PASS canvas pan, PDF pen and finger locks, zoomed pan, reset, zoom-out recentering and swipe on release")
+    print("PASS notebook page bounds, PDF pen and finger locks, zoomed pan, reset, zoom-out recentering and swipe on release")

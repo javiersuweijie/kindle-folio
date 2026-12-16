@@ -99,7 +99,7 @@ pub fn run() -> R<()> {
         // End at every lift, so subsequent taps see the new hit map.
         let mut began = None;
         for n in 0..48 {
-            let mut out = [0; 5];
+            let mut out = [0; 6];
             let event = unsafe { folio_input(out.as_mut_ptr(), (n == 0) as i32) };
             match event {
                 0 => break,
@@ -119,9 +119,8 @@ pub fn run() -> R<()> {
             let start = *began.get_or_insert(last);
             if let Err(e) = app.contact(
                 ["", "down", "move", "up"][event as usize],
-                out[0] as f32 / K,
-                out[1] as f32 / K,
-                out[2] as f32 / 1000.,
+                [out[0] as f32 / K, out[1] as f32 / K, out[2] as f32 / 1000.],
+                Some(out[5] as u32),
                 out[3] != 0,
                 out[4] != 0,
             ) {

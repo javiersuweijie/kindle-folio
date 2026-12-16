@@ -118,6 +118,9 @@ impl App {
         let v = self.view;
         self.board.paper(book, self.pdf.as_ref(), v);
         group.preview(&mut self.board, book.items(), v, dx, dy);
+        if !book.is_pdf() {
+            self.board.mat(v, SHEET)
+        }
         let r = v.rect(group.bounds);
         let next = a(r.x + dx, r.y + dy, r.w, r.h);
         outline(&mut self.board, next);

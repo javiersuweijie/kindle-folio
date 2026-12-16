@@ -192,6 +192,7 @@ impl Fence {
                     if last != Some(inside) {
                         let mut piece = Item::at(&o.kind, Area::default(), "", o.size);
                         piece.gray = o.gray;
+                        piece.brush = o.brush;
                         piece.add(lerp(p, q, t[0]));
                         target.push(piece);
                         last = Some(inside);
@@ -229,7 +230,8 @@ impl Group {
             .flat_map(|p| &p.inside)
             .map(|o| {
                 let radius = match o.kind.as_str() {
-                    "pen" | "marker" | "box" | "circle" | "line" => o.size.max(1.) * 0.75,
+                    "pen" => o.footprint(),
+                    "marker" | "box" | "circle" | "line" => o.size.max(1.) * 0.75,
                     "arrow" => 17.,
                     _ => 0.,
                 };

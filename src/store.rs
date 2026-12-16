@@ -228,7 +228,10 @@ fn mirror_vault(publish_books: bool) -> R<usize> {
             let simple = !(shared && p.pdf.is_some())
                 && p.items
                     .iter()
-                    .all(|o| matches!(o.kind.as_str(), "pen" | "marker"));
+                    // A textured or variable-width stroke cannot be represented
+                    // faithfully by the single-width Inline Handwriting SVG.
+                    // Use the mixed-media PNG preview and editable .folio layer.
+                    .all(|o| o.brush.plain() && matches!(o.kind.as_str(), "pen" | "marker"));
             format!(
                 "Ink/HTMD_{}_{}.{}",
                 b.id,

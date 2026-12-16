@@ -4,7 +4,7 @@ import { copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } fro
 import { join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
-import { buildNumber, publicKeyFromTrust, verifyRelease, writeBridge } from "./release.mjs";
+import { buildNumber, publicKeyFromTrust, verifyRelease } from "./release.mjs";
 
 export function checkTag(version, tags) {
   const build = buildNumber(version);
@@ -14,6 +14,32 @@ export function checkTag(version, tags) {
     if (prior.includes("-") === version.includes("-") && buildNumber(prior) >= build)
       throw new Error("Refusing to replace or downgrade " + tag);
   }
+}
+
+// Derive the public summary from the same short lines shown on the device.
+// Keep this Markdown outside dist so it never becomes another download.
+function releaseNotes(record) {
+  const { changes } = JSON.parse(record.targets.kindle.payload);
+  const repo = "https://github.com/javiersuweijie/kindle-folio";
+  const tag = "v" + record.version;
+  const download = repo + "/releases/download/" + tag;
+  return [
+    "## What's new",
+    "",
+    ...changes.map((line) => "- " + line),
+    "",
+    `[Full changelog](${repo}/blob/${tag}/CHANGELOG.md)`,
+    "",
+    "## Install Folio",
+    "",
+    `- **Kindle Scribe (1st generation)** — [Download the installer](${download}/Folio-Kindle-Scribe.zip). Extract the ZIP and copy \`Folio 2.sh\` into \`documents/\` over USB. Requires Library scriptlet support.`,
+    `- **Apple Silicon Mac** — [Download the app](${download}/Folio-Mac-M1.zip). Extract the ZIP and move \`Folio.app\` to Applications.`,
+    "",
+    "**Already using Folio 0.10.1 or later?** Open **Sidebar → Sync & services → Software updates**. The raw editor files and manifest are for in-app updates.",
+    "",
+    `[Installation and recovery guide](${repo}/blob/${tag}/docs/INSTALL.md)`,
+    "",
+  ].join("\n");
 }
 
 export function prepare(folder, builds, dir, trust, tags) {
@@ -29,6 +55,7 @@ export function prepare(folder, builds, dir, trust, tags) {
     if (!engine.includes(Buffer.from(trust.publicKey)))
       throw new Error("Build both editors with the repository FOLIO_TRUST_JSON public key");
   }
+  writeFileSync(join(folder, "notes.md"), releaseNotes(record));
   const assets = resolve(dir);
   mkdirSync(assets);
   const manifest = JSON.stringify(record);
@@ -40,11 +67,6 @@ export function prepare(folder, builds, dir, trust, tags) {
     execFileSync("zip", ["-q", "-X", join(assets, name), ...files], { cwd });
   zip(join(builds, "kindle"), "Folio-Kindle-Scribe.zip", ["documents/Folio 2.sh"]);
   copyFileSync(join(builds, "mac/Folio-Mac.zip"), join(assets, "Folio-Mac-M1.zip"));
-
-  // The same signed bytes can be uploaded through the old publisher or R2 dashboard.
-  const bridge = join(folder, "bridge");
-  const paths = writeBridge(bridge, record, engines);
-  zip(bridge, "Folio-R2-Bridge.zip", paths);
 
   const hashes = readdirSync(assets)
     .sort()

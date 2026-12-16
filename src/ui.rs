@@ -89,13 +89,26 @@ impl App {
                     g.line(x - 6., 919., x + 6., 919., 1.8, 255);
                 }
             } else if i < 8 {
-                g.icon(
-                    ICONS[i],
-                    x,
-                    899.5,
-                    if i == 1 { 26. } else { 27. },
-                    if selected { 255 } else { BLACK },
-                );
+                let c = if selected { 255 } else { BLACK };
+                match (i, self.brush) {
+                    (2, Brush::Pencil) => g.icon("pencil", x, 899., 26., c),
+                    (2, Brush::Fountain) => {
+                        // A split nib with a breather hole.
+                        for sign in [-1., 1.] {
+                            g.line(x, 912., x + sign * 9., 900., 1.9, c);
+                            g.line(x + sign * 9., 900., x + sign * 6., 890., 1.9, c);
+                        }
+                        g.round(a(x - 7., 886., 14., 4.), 1., c, 1.8);
+                        g.line(x, 901., x, 912., 1.6, c);
+                        g.dot(x, 899., 2.3, c)
+                    }
+                    (2, Brush::Felt) => {
+                        g.line(x - 5., 904., x + 8., 890., 9., c);
+                        g.line(x - 10., 910., x - 6., 906., 4., c);
+                        g.line(x - 2., 912., x + 12., 912., 3., c)
+                    }
+                    _ => g.icon(ICONS[i], x, 899.5, if i == 1 { 26. } else { 27. }, c),
+                }
                 if selected {
                     g.line(x - 6., 919., x + 6., 919., 1.8, 255)
                 }
@@ -204,7 +217,8 @@ impl App {
                 "updates" => self.render_updates(),
                 "serviceHealth" => self.render_health(),
                 "connection" => self.render_connection(),
-                "palette" | "shapes" | "weight" => self.palette(),
+                "weight" => self.pen_menu(),
+                "palette" | "shapes" => self.palette(),
                 _ => self.list(),
             }
         }
@@ -218,6 +232,66 @@ impl App {
             g.round(a(372. - w / 2., 794., w, 48.), 12., 20, 0.);
             g.center(&t, 372., 824., 16., FONT, 255);
             g.hit(a(372. - w / 2., 794., w, 48.), "dismiss")
+        }
+    }
+    fn pen_menu(&mut self) {
+        let g = &mut self.board;
+        let card = a(88., 458., 360., 388.);
+        g.round(a(88., 461., 360., 388.), 17., 188, 0.);
+        g.round(card, 17., BG, 0.);
+        g.round(card, 17., 55, 1.);
+        g.hit(card, "noop");
+        g.text("Pen style", 112., 497., 21., BOLD, BLACK);
+        g.button("x", 419., 489., 20., BLACK, "close");
+        g.fill(a(108., 516., 320., 0.8), 166);
+        for (i, brush) in BRUSHES.into_iter().enumerate() {
+            let y = 548. + 56. * i as f32;
+            let selected = self.brush == brush;
+            if selected {
+                g.icon("check", 117., y, 20., BLACK)
+            }
+            g.text(
+                brush.name(),
+                139.,
+                y + 6.,
+                17.,
+                if selected { BOLD } else { FONT },
+                BLACK,
+            );
+            let mut o = Item::at(
+                "pen",
+                Area::default(),
+                "",
+                if brush == Brush::Felt { 3. } else { 4. },
+            );
+            o.brush = brush;
+            let mut last = [295., y + 6., 0.25];
+            for j in 1..=60 {
+                let t = j as f32 / 60.;
+                let angle = t * std::f32::consts::TAU;
+                let pt = [
+                    295. + 120. * t,
+                    y + 6. - 14. * (angle * 1.4).sin() - 10. * t,
+                    if brush == Brush::Fountain {
+                        0.08 + 0.9 * (angle * 1.4 - 1.).sin().max(0.)
+                    } else {
+                        0.18 + 0.8 * t
+                    },
+                ];
+                g.segment(View::default(), last, pt, &o, j == 1);
+                last = pt;
+            }
+            g.hit(a(94., y - 27., 348., 54.), format!("brush:{i}"));
+        }
+        g.fill(a(108., 757., 320., 0.8), 166);
+        g.text("Width", 112., 807., 16., BOLD, BLACK);
+        for (i, width) in WEIGHTS.into_iter().enumerate() {
+            let x = 216. + 62. * i as f32;
+            if self.size == width {
+                g.round(a(x - 24., 777., 48., 48.), 11., BLACK, 1.5)
+            }
+            g.line(x - 13., 809., x + 13., 793., width, BLACK);
+            g.hit(a(x - 29., 768., 58., 67.), format!("weight:{i}"));
         }
     }
     fn palette(&mut self) {
@@ -236,7 +310,6 @@ impl App {
             let x = cx - 93. + 62. * i as f32;
             let active = match kind {
                 "palette" => self.color == [20, 90, 149, 234][i],
-                "weight" => self.size == [1.2, 2.4, 4., 7.][i],
                 _ => self.shape == i,
             };
             if active {
@@ -244,7 +317,6 @@ impl App {
             }
             match kind {
                 "palette" => g.dot(x, 811., 14., [20, 90, 149, 234][i]),
-                "weight" => g.line(x - 13., 819., x + 13., 803., [1.2, 2.4, 4., 7.][i], BLACK),
                 _ => {
                     if i == 3 {
                         g.line(x - 11., 820., x + 11., 802., 2., BLACK)
@@ -373,6 +445,9 @@ impl App {
                 }
             }
             "more" => {
+                if b.overflow().is_some() {
+                    row("expand", "Fit old content to page", "fitContent");
+                }
                 for (icon, label, cmd) in [
                     ("file-plus-2", "Add page", "add"),
                     ("grid-2x2", "All pages", "pages"),
@@ -587,7 +662,7 @@ impl App {
                     "Tap a checkbox to complete it",
                     "Select an object to move or delete",
                     "G   Lasso ink to move or transcribe",
-                    "Tap the active pen to set its width",
+                    "Tap the active pen for style & width",
                     "Tap the percentage to reset zoom",
                     "Swipe to turn a page",
                     "P   Pen       E   Erase       H   Pan",

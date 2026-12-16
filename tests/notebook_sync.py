@@ -129,6 +129,29 @@ with tempfile.TemporaryDirectory() as tmp:
         [fork]=[v for v in forks if v["title"].startswith("Recovered")]
         assert fork["pages"]!=read(a)["pages"] and fork["id"]!=uid
         print("PASS simultaneous offline edits keep two independent editable notebooks")
+        # Edit a previously mirrored plain-ink page, then make a reverse
+        # edit on the received vectors. A preview alone cannot pass this.
+        script="key 49 1\n"+paste("Brush study")+"key 28 0\n"+ink(410)
+        uid=app(a,script+"state\n")["bookId"]
+        folder=Path("notes/Folio/Brush study")
+        app(a)
+        app(b)
+        assert (b/folder/"Pages/Page-001.svg").is_file()
+        script="".join(tap(268,900)+tap(215,row)+ink(y) for row,y in [(604,680),(660,900),(716,1200)])
+        assert app(a,script+"state\n")["items"]==4
+        app(a)
+        app(b)
+        assert read(a)==read(b)
+        assert [o.get("brush") for o in read(b)["pages"][0]["items"]]==[None,"pencil","fountain","felt"]
+        preview=folder/"Pages/Page-001.png"
+        assert (a/preview).read_bytes()==(b/preview).read_bytes()
+        assert "Page-001.png" in next((b/folder).glob("*.md")).read_text()
+        (b/"last-book").write_text(uid)
+        assert app(b,ink(1450)+"state\n")["items"]==5
+        app(b)
+        app(a)
+        assert read(a)==read(b) and len(read(a)["pages"][0]["items"])==5
+        print("PASS editable brush round trip, SVG to PNG preview change and Markdown embed")
     finally:
         if server.poll() is None:
             os.killpg(server.pid,signal.SIGTERM)

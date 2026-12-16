@@ -10,13 +10,21 @@ A handwriting notebook for the **first-generation Kindle Scribe** and **Apple Si
 
 ## Get started
 
-[Download Folio from GitHub Releases](https://github.com/javiersuweijie/kindle-folio/releases). Choose `Folio-Kindle-Scribe.zip` or `Folio-Mac-M1.zip`. The R2 bridge archive is for maintainers of older update services.
+[Download Folio from GitHub Releases](https://github.com/javiersuweijie/kindle-folio/releases) · [What changed](CHANGELOG.md)
+
+Choose `Folio-Kindle-Scribe.zip` or `Folio-Mac-M1.zip`.
 
 - **Kindle Scribe** · [Build, install and recover](docs/INSTALL.md#kindle-scribe). The experimental Kindle build requires a device already able to run Library scriptlets. A stock Kindle cannot launch it.
 - **Mac** · [Build the app](docs/INSTALL.md#mac) on an M1 or newer Mac running macOS 13 or later.
 - **Sync** · [Set up the optional WebDAV Worker](worker/README.md) to exchange notebooks, Markdown and PDFs through your own private Cloudflare R2 bucket.
 - **MCP server** · [Connect an MCP client to your synced library](mcp-worker/README.md) through a separate Cloudflare Worker at `/mcp`. OAuth grants read access by default. Editing notes and uploading PDFs require both enabling writes on the Worker and approving them during sign-in.
 - **Updates** · [Set up signed editor updates and rollback](updates-worker/README.md) through GitHub Releases. [Migrate an older update Worker](updates-worker/README.md#migrate-existing-worker-users) with one manual upload.
+
+## Writing on a page
+
+At 100% the paper fills one Scribe screen. Zoom in to pan or zoom out to see the gray, read-only margin. If an older page extends beyond the edges, use **… → Fit old content to page**. This changes only the current page and supports Undo.
+
+Tap the selected **Pen** again to pick a width and style. Press harder with **Graphite pencil** to shade, write faster with **Fountain pen** to draw finer lines, or layer **Felt marker** strokes to darken them. The highlighter stays on its own button.
 
 ## Try it
 

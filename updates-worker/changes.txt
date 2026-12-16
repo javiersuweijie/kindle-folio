@@ -1,2 +1,5 @@
-Get signed editor updates directly from GitHub Releases.
-Keep your current update key, channel and rollback options.
+Tap the active pen to choose a style and width.
+Press harder for darker graphite shading.
+Write faster for finer fountain pen strokes.
+Layer felt marker strokes to deepen the shade.
+Zoom out to see the edges of each notebook page.

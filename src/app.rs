@@ -61,6 +61,9 @@ pub(crate) struct Drag {
     prev: (f32, f32),
     moved: bool,
     ink: Item,
+    fragments: Vec<Item>,
+    sample: Pt,
+    dynamics: brush::Dynamics,
     view: View,
     sel: Option<usize>,
     finger: bool,
@@ -74,6 +77,7 @@ pub struct App {
     pub pdf: Option<pdf::Paper>,
     pub view: View,
     pub tool: usize,
+    pub brush: Brush,
     pub shape: usize,
     pub color: u8,
     pub size: f32,
@@ -162,6 +166,7 @@ impl App {
         };
         let idx = books.iter().position(|b| b.id == last).unwrap_or(0);
         let cfg = jsonfile(&root().join("folio.json")).unwrap_or_default();
+        let prefs = jsonfile(&root().join("pen.json")).unwrap_or_default();
         let mut app = Self {
             board: Board::new(),
             books,
@@ -170,9 +175,14 @@ impl App {
             pdf: None,
             view: View::default(),
             tool: 2,
+            brush: serde_json::from_value(prefs["brush"].clone()).unwrap_or_default(),
             shape: 0,
             color: 20,
-            size: 2.4,
+            size: prefs["width"]
+                .as_f64()
+                .map(|v| v as f32)
+                .filter(|v| WEIGHTS.contains(v))
+                .unwrap_or(2.4),
             focus: false,
             sel: None,
             undo: vec![],
@@ -392,7 +402,16 @@ impl App {
         self.undo.push(old);
         self.redo.clear()
     }
-    fn append(&mut self, o: Item) -> R<()> {
+    fn append(&mut self, mut o: Item) -> R<()> {
+        if !self.b().is_pdf() && o.points.is_empty() {
+            if o.rect.h > SHEET.h || o.rect.w > SHEET.w {
+                return Err("Too large for one page · shorten or split the text".into());
+            }
+            o.shift(
+                o.rect.x.clamp(0., SHEET.w - o.rect.w) - o.rect.x,
+                o.rect.y.clamp(0., SHEET.h - o.rect.h) - o.rect.y,
+            );
+        }
         self.checkpoint();
         self.bm().items_mut().push(o);
         self.save()
@@ -549,7 +568,7 @@ impl App {
         }
         Ok(false)
     }
-    fn down(&mut self, x: f32, y: f32, p: f32, finger: bool, rubber: bool) {
+    fn down(&mut self, [x, y, p]: Pt, time: Option<u32>, finger: bool, rubber: bool) {
         let cmd = self
             .board
             .hits
@@ -572,6 +591,14 @@ impl App {
             self.lasso.clear();
             self.dirty = true;
         }
+        if cmd.is_none()
+            && !self.b().is_pdf()
+            && !matches!(tool, 1 | lasso::TOOL)
+            && !SHEET.has(u, w)
+        {
+            self.drag = None;
+            return;
+        }
         let mut ink = Item::at(
             if tool == 3 { "marker" } else { "pen" },
             a(u, w, 0., 0.),
@@ -579,6 +606,9 @@ impl App {
             if tool == 3 { 17. } else { self.size },
         );
         ink.gray = if tool == 3 { 193 } else { self.color };
+        if tool == 2 {
+            ink.brush = self.brush;
+        }
         ink.add([u, w, p]);
         // A keyboard contact should never hit-test thousands of pen points.
         let sel = if cmd.is_none() && tool == 0 {
@@ -620,6 +650,9 @@ impl App {
             prev: (x, y),
             moved: false,
             ink,
+            fragments: vec![],
+            sample: [u, w, p],
+            dynamics: brush::Dynamics::new(time),
             view: self.view,
             sel,
             finger,
@@ -628,6 +661,14 @@ impl App {
     fn erase(&mut self, p: (f32, f32), q: (f32, f32)) {
         let (x, y) = self.view.from(p.0, p.1);
         let (u, v) = self.view.from(q.0, q.1);
+        let ([x, y, _], [u, v, _]) = if self.b().is_pdf() {
+            ([x, y, 0.], [u, v, 0.])
+        } else {
+            let Some(pair) = SHEET.clip([x, y, 0.], [u, v, 0.]) else {
+                return;
+            };
+            pair
+        };
         let radius = 9. / self.view.z;
         let steps = (((x - u).hypot(y - v) / radius).ceil() as usize).clamp(1, 256);
         let contact = Area::between(x, y, u, v).grow(radius + 13.);
@@ -651,9 +692,8 @@ impl App {
     pub fn contact(
         &mut self,
         phase: &str,
-        x: f32,
-        y: f32,
-        pressure: f32,
+        [x, y, pressure]: Pt,
+        time: Option<u32>,
         finger: bool,
         rubber: bool,
     ) -> R<()> {
@@ -661,7 +701,7 @@ impl App {
             return Ok(());
         }
         if phase == "down" {
-            self.down(x, y, pressure, finger, rubber);
+            self.down([x, y, pressure], time, finger, rubber);
             return Ok(());
         }
         if !matches!(phase, "move" | "up") {
@@ -729,9 +769,8 @@ impl App {
                 1 => {}
                 2 | 3 => {
                     let pt = d.ink.points[0];
-                    let dirty = self.board.segment(self.view, pt, pt, &d.ink);
-                    self.board.publish(dirty, true);
-                    self.finish_ink(d.ink)?;
+                    self.live_ink(&d.ink, pt, pt);
+                    self.finish_ink(d)?;
                 }
                 4 => {
                     self.checkpoint();
@@ -760,7 +799,11 @@ impl App {
                         self.sel = Some(i)
                     }
                     let z = self.view.z;
-                    self.bm().items_mut()[i].shift((x - d.prev.0) / z, (y - d.prev.1) / z);
+                    let (mut tx, mut ty) = ((x - d.prev.0) / z, (y - d.prev.1) / z);
+                    if !self.b().is_pdf() {
+                        (tx, ty) = self.b().items()[i].rect.limit_shift(tx, ty)
+                    }
+                    self.bm().items_mut()[i].shift(tx, ty);
                     if up {
                         self.save()?
                     }
@@ -770,9 +813,12 @@ impl App {
             1 => {
                 // Ignore intermediate samples at fit. A horizontal swipe can
                 // still turn the page once, when the finger lifts.
-                if !self.b().is_pdf() || d.view.z > 1. {
+                if d.view.z > 1. {
                     self.view.dx = d.view.dx + dx;
                     self.view.dy = d.view.dy + dy;
+                    if !self.b().is_pdf() {
+                        self.view.bound();
+                    }
                     self.dirty = true;
                 }
                 if up
@@ -787,15 +833,9 @@ impl App {
                 }
             }
             2 | 3 => {
-                let last = *d.ink.points.last().unwrap();
-                if (u - last[0]).hypot(w - last[1]) > 0.14 {
-                    let q = [u, w, if pressure > 0. { pressure } else { last[2] }];
-                    d.ink.add(q);
-                    let dirty = self.board.segment(self.view, last, q, &d.ink);
-                    self.board.publish(dirty, true)
-                }
+                self.trace_ink(&mut d, [u, w, pressure], time);
                 if up {
-                    self.finish_ink(d.ink)?;
+                    self.finish_ink(d)?;
                     return Ok(());
                 }
             }
@@ -823,6 +863,7 @@ impl App {
             }
             lasso::MOVE => {
                 if up && dx.hypot(dy) > 0.5 {
+                    let (dx, dy) = self.group_delta(dx, dy);
                     self.lasso_commit(Some((dx / d.view.z, dy / d.view.z)), None)?;
                 }
                 self.dirty = true;
@@ -833,6 +874,11 @@ impl App {
                 // Box and ellipse previews store bounds, not points. Anchor
                 // every sample to pen-down, even when the drag changes direction.
                 let (sx, sy) = d.view.from(d.start.0, d.start.1);
+                let (u, w) = if self.b().is_pdf() {
+                    (u, w)
+                } else {
+                    (u.clamp(0., SHEET.w), w.clamp(0., SHEET.h))
+                };
                 if self.shape < 2 {
                     o.rect = Area::between(sx, sy, u, w);
                     if up && (o.rect.w < 0.5 || o.rect.h < 0.5) {
@@ -858,16 +904,89 @@ impl App {
         }
         Ok(())
     }
-    fn finish_ink(&mut self, ink: Item) -> R<()> {
-        let buttons = self.undo.is_empty() || !self.redo.is_empty();
-        let r = self.view.rect(ink.rect).grow(ink.size * self.view.z + 1.);
-        let overlaps = if self.focus {
-            r.intersects(a(680., 928., 50., 50.))
+    fn group_delta(&self, dx: f32, dy: f32) -> (f32, f32) {
+        if !self.b().is_pdf() {
+            if let Some(b) = self.lasso.bounds() {
+                let z = self.view.z;
+                let (x, y) = b.limit_shift(dx / z, dy / z);
+                return (x * z, y * z);
+            }
+        }
+        (dx, dy)
+    }
+    fn live_ink(&mut self, ink: &Item, p: Pt, q: Pt) {
+        let dirty = self
+            .board
+            .segment(self.view, p, q, ink, ink.points.len() <= 2);
+        if !self.b().is_pdf() {
+            self.board.mat(self.view, dirty)
+        }
+        self.board.publish(dirty, true)
+    }
+    fn trace_ink(&mut self, d: &mut Drag, mut next: Pt, time: Option<u32>) {
+        let prev = d.sample;
+        let (dx, dy) = (next[0] - prev[0], next[1] - prev[1]);
+        if dx.hypot(dy) < 0.14 && SHEET.has(prev[0], prev[1]) == SHEET.has(next[0], next[1]) {
+            return;
+        }
+        if next[2] <= 0. {
+            next[2] = prev[2]
+        }
+        d.sample = next;
+        let mut start = prev;
+        if d.ink.brush == Brush::Fountain {
+            next[2] = d
+                .dynamics
+                .fountain(time, dx * d.view.z, dy * d.view.z, next[2]);
+            start[2] = d.ink.points.last().map_or(next[2], |pt| pt[2]);
+        }
+        let (a, b) = if self.b().is_pdf() {
+            (start, next)
         } else {
-            r.y < 74. || r.intersects(ui::BAR.grow(4.)) || r.y + r.h > 941.
+            let Some(pair) = SHEET.clip(start, next) else {
+                return;
+            };
+            pair
         };
+        let last = d.ink.points.last().unwrap();
+        // A sample exactly on the boundary can follow a zero-length
+        // clipped segment. Resume only where the last visible line ended.
+        if !self.b().is_pdf() && (!SHEET.has(prev[0], prev[1]) || last[..2] != a[..2]) {
+            if (b[0] - a[0]).hypot(b[1] - a[1]) < 0.001 {
+                return;
+            }
+            let mut split = Item::at(&d.ink.kind, Area::default(), "", d.ink.size);
+            split.gray = d.ink.gray;
+            split.brush = d.ink.brush;
+            split.add(a);
+            d.fragments.push(std::mem::replace(&mut d.ink, split));
+        }
+        let last = *d.ink.points.last().unwrap();
+        if last[0] == b[0] && last[1] == b[1] {
+            if d.ink.points.len() == 1 {
+                self.live_ink(&d.ink, last, last)
+            }
+            return;
+        }
+        d.ink.add(b);
+        self.live_ink(&d.ink, last, b);
+    }
+    fn finish_ink(&mut self, d: Drag) -> R<()> {
+        let buttons = self.undo.is_empty() || !self.redo.is_empty();
+        let overlaps = d.fragments.iter().chain([&d.ink]).any(|ink| {
+            let r = self
+                .view
+                .rect(ink.rect)
+                .grow(ink.footprint() * self.view.z + 1.);
+            if self.focus {
+                r.intersects(a(680., 928., 50., 50.))
+            } else {
+                r.y < 74. || r.intersects(ui::BAR.grow(4.)) || r.y + r.h > 941.
+            }
+        });
         self.remember(History::Cut(self.b().items().len()));
-        self.bm().items_mut().push(ink);
+        self.bm().items_mut().extend(d.fragments);
+        self.bm().items_mut().push(d.ink);
         self.submit_ink()?;
         self.dirty = overlaps;
         if !overlaps && buttons && !self.focus {
@@ -914,6 +1033,7 @@ impl App {
         {
             let dx = d.prev.0 - d.start.0;
             let dy = d.prev.1 - d.start.1;
+            let (dx, dy) = self.group_delta(dx, dy);
             self.preview_group(dx, dy, self.lasso.last_move);
             self.lasso.last_move = (dx, dy);
             self.dirty = false;
@@ -928,7 +1048,11 @@ impl App {
                 }
             }
             if d.moved && matches!(d.tool, 2 | 3 | 6) {
-                self.board.ink(std::slice::from_ref(&d.ink), self.view)
+                self.board.ink(&d.fragments, self.view);
+                self.board.ink(std::slice::from_ref(&d.ink), self.view);
+                if !self.b().is_pdf() {
+                    self.board.mat(self.view, SHEET);
+                }
             }
         }
         if let Some(o) = self.sel.and_then(|i| self.b().items().get(i)) {
@@ -1081,12 +1205,41 @@ impl App {
             "out" | "in" => {
                 let step = if cmd == "in" { 0.25 } else { -0.25 };
                 self.view.zoom(self.view.z + step);
-                if self.b().is_pdf() && self.view.z <= 1. {
-                    self.view.dx = 372. * (1. - self.view.z);
-                    self.view.dy = 496. * (1. - self.view.z);
+                if !self.b().is_pdf() || self.view.z <= 1. {
+                    self.view.bound();
                 }
             }
             "reset" => self.view = View::default(),
+            "fitContent" => {
+                if let Some(bounds) = self.b().overflow() {
+                    let target = SHEET.grow(-18.);
+                    let scale = (target.w / bounds.w.max(1.))
+                        .min(target.h / bounds.h.max(1.))
+                        .min(1.);
+                    let offset = |p: f32, len: f32, max: f32| {
+                        let start = (p * scale).clamp(18., (max - 18. - len * scale).max(18.));
+                        start - p * scale
+                    };
+                    let dx = offset(bounds.x, bounds.w, SHEET.w);
+                    let dy = offset(bounds.y, bounds.h, SHEET.h);
+                    self.checkpoint();
+                    for item in self.bm().items_mut() {
+                        let r = item.rect;
+                        item.rect = a(r.x * scale, r.y * scale, r.w * scale, r.h * scale);
+                        item.size *= scale;
+                        for p in &mut item.points {
+                            p[0] *= scale;
+                            p[1] *= scale;
+                        }
+                        item.shift(dx, dy);
+                    }
+                    self.lasso.clear();
+                    self.sel = None;
+                    self.view = View::default();
+                    self.show("");
+                    self.save()?;
+                }
+            }
             "add" => {
                 self.bm().pages.push(Page::default());
                 self.go(self.idx, self.b().pages.len() - 1, true)?;
@@ -1133,9 +1286,18 @@ impl App {
                 self.tool = 2;
                 self.show("")
             }
-            "weight" => {
-                self.size = [1.2, 2.4, 4., 7.][n];
-                self.show("")
+            "weight" | "brush" => {
+                if key == "weight" {
+                    self.size = WEIGHTS[n]
+                } else {
+                    self.brush = BRUSHES[n]
+                }
+                self.tool = 2;
+                self.show("");
+                put(
+                    &root().join("pen.json"),
+                    &serde_json::to_vec(&json!({"brush":self.brush,"width":self.size}))?,
+                )?;
             }
             "shape" => {
                 self.shape = n;
@@ -1160,7 +1322,12 @@ impl App {
                             self.bm().items_mut().remove(i);
                             self.sel = None
                         } else {
-                            item.shift(24., 24.);
+                            let (tx, ty) = if self.b().is_pdf() {
+                                (24., 24.)
+                            } else {
+                                item.rect.limit_shift(24., 24.)
+                            };
+                            item.shift(tx, ty);
                             self.bm().items_mut().push(item);
                             self.sel = Some(self.b().items().len() - 1)
                         }
@@ -1340,14 +1507,21 @@ impl App {
             }
             "editItem" => {
                 if let Some(i) = self.sel {
-                    self.checkpoint();
-                    let o = &self.b().items()[i];
+                    let mut o = self.b().items()[i].clone();
                     if o.kind == "text" {
                         let h =
                             self.board.wrap(t, o.rect.w, o.size, FONT).len() as f32 * o.size * 1.34;
-                        self.bm().items_mut()[i].rect.h = h;
+                        if !self.b().is_pdf() {
+                            if h > SHEET.h {
+                                return Err("Text exceeds one page".into());
+                            }
+                            o.rect.y = o.rect.y.min(SHEET.h - h);
+                        }
+                        o.rect.h = h;
                     }
-                    self.bm().items_mut()[i].text = t.into()
+                    o.text = t.into();
+                    self.checkpoint();
+                    self.bm().items_mut()[i] = o
                 }
             }
             "task" => {

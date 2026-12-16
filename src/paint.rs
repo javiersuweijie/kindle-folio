@@ -330,7 +330,10 @@ impl Board {
         }
         lines
     }
-    pub fn segment(&mut self, v: View, p: Pt, q: Pt, o: &Item) -> Area {
+    pub fn segment(&mut self, v: View, p: Pt, q: Pt, o: &Item, first: bool) -> Area {
+        if !o.brush.plain() {
+            return self.styled_segment(v, p, q, o, first);
+        }
         let (x, y) = v.to(p[0], p[1]);
         let (u, w) = v.to(q[0], q[1]);
         let size = o.size
@@ -404,7 +407,10 @@ impl Board {
             let (x, y, z) = (r.x, r.y, v.z);
             let s = o.size * z;
             let c = o.gray;
-            if !r.grow(s + 10.).intersects(a(0., 0., 744., 992.)) {
+            if !r
+                .grow(s.max(o.footprint() * z) + 10.)
+                .intersects(a(0., 0., 744., 992.))
+            {
                 continue;
             }
             match o.kind.as_str() {
@@ -415,10 +421,10 @@ impl Board {
                 }
                 "pen" | "marker" => {
                     if o.points.len() == 1 {
-                        self.segment(v, o.points[0], o.points[0], o);
+                        self.segment(v, o.points[0], o.points[0], o, true);
                     } else {
-                        for pair in o.points.windows(2) {
-                            self.segment(v, pair[0], pair[1], o);
+                        for (i, pair) in o.points.windows(2).enumerate() {
+                            self.segment(v, pair[0], pair[1], o, i == 0);
                         }
                     }
                 }
@@ -498,9 +504,43 @@ impl Board {
             }
         }
     }
+    // Mask only the dirty rectangle while writing. A full repaint uses the
+    // same pixel-aligned edge after drawing paper, strokes and shapes.
+    pub fn mat(&mut self, v: View, dirty: Area) {
+        if v.z >= 1. {
+            return;
+        }
+        let page = v.rect(SHEET);
+        let (left, top) = (page.x, page.y);
+        let (right, bottom) = (page.x + page.w, page.y + page.h);
+        if page.has(dirty.x, dirty.y) && page.has(dirty.x + dirty.w, dirty.y + dirty.h) {
+            return;
+        }
+        let mut strip = |x: f32, y: f32, u: f32, w: f32, gray: u8| {
+            let x = (x * K).round().max((dirty.x * K).floor());
+            let y = (y * K).round().max((dirty.y * K).floor());
+            let u = (u * K).round().min(((dirty.x + dirty.w) * K).ceil());
+            let w = (w * K).round().min(((dirty.y + dirty.h) * K).ceil());
+            if u > x && w > y {
+                self.fill(a(x / K, y / K, (u - x) / K, (w - y) / K), gray)
+            }
+        };
+        let edge = 0.8;
+        strip(0., 0., left, SHEET.h, 221);
+        strip(right, 0., SHEET.w, SHEET.h, 221);
+        strip(left, 0., right, top, 221);
+        strip(left, bottom, right, SHEET.h, 221);
+        strip(left - edge, top, left, bottom, 137);
+        strip(right, top, right + edge, bottom, 137);
+        strip(left - edge, top - edge, right + edge, top, 137);
+        strip(left - edge, bottom, right + edge, bottom + edge, 137);
+    }
     pub fn page(&mut self, b: &Book, pdf: Option<&pdf::Paper>, v: View) {
         self.paper(b, pdf, v);
         self.ink(b.items(), v);
+        if !b.is_pdf() {
+            self.mat(v, SHEET)
+        }
     }
     pub fn paper(&mut self, b: &Book, pdf: Option<&pdf::Paper>, v: View) {
         self.clear(BG);

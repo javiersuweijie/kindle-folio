@@ -324,6 +324,12 @@ static int consume(Source *s, int j,struct input_event e,int *out){
     out[2]=raw->p>raw->ap.minimum&&raw->ap.maximum>raw->ap.minimum?scale(raw->p,raw->ap,1001):500;
     out[3]=j==1;
     out[4]=j==0&&(s->rubber||raw->rubber);
+    // Use the packet timestamp even when motion is buffered during a refresh.
+#ifdef input_event_sec
+    out[5]=(int)((uint32_t)e.input_event_sec*1000u+(uint32_t)e.input_event_usec/1000u);
+#else
+    out[5]=(int)((uint32_t)e.time.tv_sec*1000u+(uint32_t)e.time.tv_usec/1000u);
+#endif
     activity=ms();
     return phase;
 }

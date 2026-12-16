@@ -11,16 +11,6 @@ const WAIT: &str = "inkWait";
 const REVIEW: &str = "inkReview";
 const EDIT: &str = "inkDraft";
 
-fn union(p: Area, q: Area) -> Area {
-    let (x, y) = (p.x.min(q.x), p.y.min(q.y));
-    a(
-        x,
-        y,
-        (p.x + p.w).max(q.x + q.w) - x,
-        (p.y + p.h).max(q.y + q.h) - y,
-    )
-}
-
 #[derive(Default)]
 pub struct Lasso {
     pick: Option<Group>,
@@ -188,9 +178,8 @@ impl App {
         }
         // Give a short word a compact hit area. Expand a longer passage
         // before reducing its type size, keeping it on the visible sheet.
-        // Keep text readable when the zoom resets. In a normal sheet use
-        // page bounds, on a panned free canvas use its current work area.
-        let v = if (0.0..=744.).contains(&b.x) && (0.0..=992.).contains(&b.y) {
+        // Keep notebook text within the sheet even for older off-page ink.
+        let v = if !self.b().is_pdf() || SHEET.has(b.x, b.y) {
             View::default()
         } else {
             self.view

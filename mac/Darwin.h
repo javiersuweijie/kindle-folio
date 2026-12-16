@@ -48,6 +48,7 @@ extern NSString * const NSRunLoopCommonModes;
 @end
 @interface NSBundle:NSObject
 +(instancetype)mainBundle;
+-(id)objectForInfoDictionaryKey:(NSString*)key;
 -(NSString*)pathForAuxiliaryExecutable:(NSString*)s;
 -(NSString*)pathForResource:(NSString*)s ofType:(NSString*)type;
 -(NSString*)executablePath;
@@ -154,6 +155,7 @@ extern NSString * const NSRunLoopCommonModes;
 -(NSString*)stringForType:(NSString*)t;
 @end
 @interface NSEvent:NSObject
+-(double)timestamp;
 -(double)scrollingDeltaY;
 -(BOOL)hasPreciseScrollingDeltas;
 -(double)magnification;

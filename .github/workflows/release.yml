@@ -101,7 +101,7 @@ jobs:
           cargo test --locked --release
           cargo build --locked --release
           export FOLIO_BIN="$PWD/target/release/folio"
-          for suite in shapes lasso editor markdown international eink pdf_view trash vault; do
+          for suite in shapes pens lasso editor markdown international eink pdf_view trash vault; do
             python3 "tests/$suite.py" "$FOLIO_BIN"
           done
           (cd worker && npm ci && npm test)
@@ -191,4 +191,4 @@ jobs:
             flags=(--prerelease --latest=false)
           fi
           gh release create "$RELEASE_TAG" dist/* --verify-tag "${flags[@]}" \
-            --title "Folio ${RELEASE_TAG#v}" --notes-file updates-worker/changes.txt
+            --title "Folio ${RELEASE_TAG#v}" --notes-file release-out/notes.md

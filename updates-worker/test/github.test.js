@@ -16,7 +16,7 @@ test("stable and prerelease versions advance independently", () => {
     assert.throws(() => checkTag(tag, tags), /replace or downgrade/);
 });
 
-test("GitHub installers and Worker bridge use the same signed editor files", async () => {
+test("GitHub notes and downloads use the signed release, with a separate optional local migration", async () => {
   const dir = mkdtempSync(join(tmpdir(), "folio-github-"));
   const script = resolve("scripts/release.mjs");
   const load = (path) => readFileSync(join(dir, path));
@@ -51,10 +51,14 @@ test("GitHub installers and Worker bridge use the same signed editor files", asy
       /signature/,
     );
     prepare(...args, trust, []);
+    const notes = load("signed/notes.md").toString();
+    assert.ok(notes.includes("## What's new\n\n- Signed downloads\n"));
+    for (const name of ["Folio-Kindle-Scribe.zip", "Folio-Mac-M1.zip"])
+      assert.ok(notes.includes("/releases/download/v" + version + "/" + name));
+    assert.ok(!notes.includes("Bridge.zip"));
     assert.deepEqual(readdirSync(join(dir, "dist")).sort(), [
       "Folio-Kindle-Scribe.zip",
       "Folio-Mac-M1.zip",
-      "Folio-R2-Bridge.zip",
       "SHA256.txt",
       "folio-kindle",
       "folio-macos",
@@ -65,8 +69,10 @@ test("GitHub installers and Worker bridge use the same signed editor files", asy
       "launcher",
     );
     assert.equal(load("dist/Folio-Mac-M1.zip").toString(), "bundle");
-    run("unzip", ["-q", "dist/Folio-R2-Bridge.zip", "-d", "extracted"]);
-    const folder = join(dir, "extracted");
+    mkdirSync(join(dir, "engines"));
+    for (const platform of ["kindle", "macos"]) write("engines/" + platform, load("dist/folio-" + platform));
+    run(process.execPath, [script, "bridge", version, "keys"]);
+    const folder = join(dir, "r2-upload");
     const checked = run(
       process.execPath,
       [resolve("scripts/publish.mjs"), "--verify", folder, "keys/trust.json"],
@@ -77,10 +83,6 @@ test("GitHub installers and Worker bridge use the same signed editor files", asy
     assert.deepEqual(record, JSON.parse(load("dist/manifest.json")));
     assert.deepEqual(loadRelease(join(dir, "signed")), { record, engines });
     verifyRelease(record, engines, key);
-    mkdirSync(join(dir, "engines"));
-    for (const platform of ["kindle", "macos"]) write("engines/" + platform, engines[platform]);
-    run(process.execPath, [script, "bridge", version, "keys"]);
-    assert.deepEqual(loadRelease(join(dir, "r2-upload")), { record, engines });
     for (const platform of ["kindle", "macos"]) {
       assert.deepEqual(engines[platform], load("dist/folio-" + platform));
     }
@@ -102,7 +104,7 @@ test("GitHub installers and Worker bridge use the same signed editor files", asy
       "catalog/0.10.1.json",
       "channels/stable.json",
     ]);
-    write("extracted/catalog/0.10.1.json", "{}");
+    write("r2-upload/catalog/0.10.1.json", "{}");
     assert.throws(() => loadRelease(folder), /disagree/);
   } finally {
     rmSync(dir, { recursive: true, force: true });

@@ -18,20 +18,25 @@ Stable reads `releases/latest/download/manifest.json` without the GitHub API. Be
    node scripts/release.mjs init https://github.com "$HOME/Folio-release-keys"
    ```
 
-2. In GitHub **Settings → Secrets and variables → Actions → Variables**, set the **repository variable** `FOLIO_TRUST_JSON` to your existing public trust JSON. Both build jobs need its `publicKey` field. If it was only set in the `folio-release` environment, also set it at repository level and ensure the keys match. Never put a private key or vault credentials in this variable.
+2. In GitHub **Settings → Secrets and variables → Actions → Variables**, set the **repository variable** `FOLIO_TRUST_JSON` to your existing public trust JSON. It can also be configured in the protected `folio-release` environment. The workflow checks the signing key against its `publicKey` field. Never put a private key or vault credentials in this variable.
 3. In the protected **folio-release** environment, set the **secret** `FOLIO_SIGNING_KEY` to the complete multiline contents of the original `signing.pem`. Keep the key private. Restrict release tags and require review for this environment. The publish job uses GitHub’s built-in token with `contents: write`. No Cloudflare credentials are used.
-4. Check that the version exceeds the installed and previously published versions on that channel. Update `Cargo.toml`, `Cargo.lock`, Mac Info.plist and release labels together. Write up to five short lines in `updates-worker/changes.txt`. Run **Release Folio** manually to build and test without publishing.
-5. Push the matching tag on the reviewed commit, for example `v0.10.1`. The [workflow](../.github/workflows/release.yml) signs both editors, verifies the public key, checks for earlier releases and publishes the installers, engines, `manifest.json`, `SHA256.txt` and `Folio-R2-Bridge.zip`. Stable is marked Latest. Tags like `v0.10.2-beta.1` create prereleases. Keep the Latest designation for complete stable app releases. Use a higher version for changed bytes.
+4. Check that the version exceeds the installed and previously published versions on that channel. Update `Cargo.toml`, `Cargo.lock`, Mac Info.plist and release labels together. Describe each change in [the changelog](../CHANGELOG.md). Write up to five short lines in `updates-worker/changes.txt`. These appear on the device and as bullets on the GitHub release page. Run **Release Folio** manually to build and test without publishing.
+5. Push the matching tag on the reviewed commit, for example `v0.10.1`. The [workflow](../.github/workflows/release.yml) signs both editors, verifies the public key, checks for earlier releases and publishes the installers, engines, `manifest.json` and `SHA256.txt`. Stable is marked Latest. Tags like `v0.10.2-beta.1` create prereleases. Keep the Latest designation for complete stable app releases. Use a higher version for changed bytes.
 
 ## Migrate existing Worker users
 
 Keep the original update Worker and its URL online. **Use the dedicated release bucket** (usually `folio-releases`). Do not upload anything to the notebook bucket. No Worker redeploy or device reconfiguration is required.
 
-1. Download **Folio-R2-Bridge.zip** from the new GitHub release and extract it into a fresh directory. From `updates-worker/`, verify both editors against the public key already on the devices. This works offline with Node.js 24.
+1. From `updates-worker/`, download the published engines and signed manifest into a new directory. With Node.js 24, verify both editors against the original public key. These commands prepare the four objects locally. GitHub releases no longer include a migration archive.
 
    ```sh
    bridge=$(mktemp -d)
-   unzip -q "$HOME/Downloads/Folio-R2-Bridge.zip" -d "$bridge"
+   gh release download v0.10.1 --dir "$bridge" -p folio-kindle -p folio-macos -p manifest.json
+   mkdir -p "$bridge"/engines/{kindle,macos} "$bridge"/{catalog,channels}
+   mv "$bridge/folio-kindle" "$bridge/engines/kindle/0.10.1"
+   mv "$bridge/folio-macos" "$bridge/engines/macos/0.10.1"
+   mv "$bridge/manifest.json" "$bridge/catalog/0.10.1.json"
+   cp "$bridge/catalog/0.10.1.json" "$bridge/channels/stable.json"
    node scripts/publish.mjs --verify "$bridge" "$HOME/Folio-release-keys/trust.json"
    ```
 
@@ -44,7 +49,7 @@ Keep the original update Worker and its URL online. **Use the dedicated release 
    node scripts/publish.mjs "$bridge" "$HOME/Folio-release-keys/trust.json"
    ```
 
-   **Cloudflare dashboard** — The dashboard cannot enforce the script’s version or concurrency checks. Check the existing channel first. Upload the four extracted files to the exact keys below, without a ZIP or parent folder. Never overwrite a version with different bytes. Upload the channel **last**, once both engines and the catalog are in place.
+   **Cloudflare dashboard** — The dashboard cannot enforce the script’s version or concurrency checks. Check the existing channel first. Upload the four prepared files to the exact keys below, without a ZIP or parent folder. Never overwrite a version with different bytes. Upload the channel **last**, once both engines and the catalog are in place.
 
    | Order | Object key for 0.10.1 stable |
    | --- | --- |
