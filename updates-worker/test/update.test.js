@@ -103,6 +103,13 @@ test(
       job.child.stdin.end(script + "state\nquit\n");
       return job.then(({ stdout }) => JSON.parse(stdout.trim().split("\n").at(-1)));
     };
+    const closeFromUpdates = async (live) => {
+      const job = execute(bin, [], { env: live ? { ...env, FOLIO_PANEL: panel } : env, timeout: 20000 });
+      // The state after the tap must never be processed.
+      job.child.stdin.end(settings + "state\n" + tap(243, 491) + "state\n");
+      const { stdout } = await job;
+      assert.equal(JSON.parse(stdout.trim()).menu, "updates");
+    };
     const shot = (name) =>
       process.env.FOLIO_SHOTS ? "shot " + join(process.env.FOLIO_SHOTS, name + ".png") + "\n" : "";
     try {
@@ -190,12 +197,18 @@ test(
       assert(gh.requests.includes(gh.prefix + "download/v" + r.version + "/folio-macos"));
       assert.equal((await state()).pending, "a");
       await run(settings + shot("ready"));
-      await run("", true);
+      await run(settings + tap(545, 491));
+      assert.equal((await state()).pending, null);
+      await download();
+      await closeFromUpdates(false);
+      assert.equal((await state()).pending, "a");
+      await closeFromUpdates(true);
       assert.equal((await state()).active, "a");
       assert.equal((await state()).previous, "");
       await run(settings + tap(160, 826) + tap(160, 826));
       assert.equal((await state()).pending, "");
-      await run("", true);
+      await closeFromUpdates(false);
+      await closeFromUpdates(true);
       assert.equal((await state()).active, "");
       assert.equal((await state()).previous, "a");
       await writeFile(marker, "");

@@ -4,6 +4,8 @@ Folio 0.10.1 and newer check [GitHub Releases](https://github.com/javiersuweijie
 
 ## Install or update
 
+From 0.11.1, **Software updates → Close Folio** appears after a verified download and during the trial. Open Folio again to start the trial, then close normally to confirm it. If you are updating from an older editor, use **… → Close Folio** for the first exit. Kindle owners need the [0.11.1 USB launcher](../docs/INSTALL.md#install-and-check) for the Home redraw fix.
+
 - **New installation** — Follow the [Kindle, Mac or Windows installation guide](../docs/INSTALL.md). The GitHub installer includes the public verification key. A source build without an embedded key needs the publisher’s public `trust.json` in the data folder’s `updates/` directory.
 - **Already on 0.10.0** — Leave `updates/trust.json` in place. Once the maintainer has mirrored the migration release, open **Sidebar → Sync & services → Software updates**. Use **Stable → Check for updates → Download & install**. Wait for **Ready to try**, close normally, reopen and close once more to confirm the trial. If the old Worker is gone, install the full package manually.
 - **After migration** — Check the editor version and run **Service health**. The GitHub Releases row should say **Signature verified**. The old launcher can still verify installed slots and use the old Worker if you roll back. The new editor ignores the old Worker URL. An existing local key takes precedence over the embedded one. Keep `mcpOrigin` in that file if configured.

@@ -449,6 +449,9 @@ impl App {
             self.held_row();
             return;
         }
+        if !self.dirty {
+            self.warm_pdf();
+        }
         if let Err(err) = self.poll_ink() {
             self.say(&err.to_string());
             return;

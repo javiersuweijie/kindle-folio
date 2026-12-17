@@ -1,4 +1,6 @@
 use super::*;
+mod cache;
+pub use cache::PageCache;
 use hayro::{
     hayro_interpret::util::TransformExt,
     hayro_syntax::{

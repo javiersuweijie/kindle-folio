@@ -410,7 +410,7 @@ impl App {
             return;
         }
         // Release the old PDF and undo stacks before allocating a fresh board.
-        self.doc = None;
+        self.pdf_cache.clear();
         self.pdf = None;
         self.books = vec![selection::blank()];
         self.undo.clear();

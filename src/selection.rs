@@ -123,7 +123,7 @@ impl App {
                 self.sel = None;
                 self.undo.clear();
                 self.redo.clear();
-                self.doc = None;
+                self.pdf_cache.clear();
                 self.pdf = None;
                 self.view = View::default();
                 self.focus = false;

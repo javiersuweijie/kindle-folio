@@ -24,6 +24,8 @@ python3 kindle/package.py target/armv7-unknown-linux-musleabihf/release/folio "b
 
 ### Install and check
 
+**Upgrading to 0.11.1** — The Home redraw fix runs in the Kindle supervisor, which comes with the USB launcher. Back up the old `Folio 2.sh` and replace it once, even if you already installed the editor from Software updates. Keep the `folio/` folder and existing update key. The next launch installs the bundled editor and resets the previous editor selection. Future editor updates still work in the app.
+
 1. Close Folio and other readers. Connect by USB and copy **only** `build/documents/Folio 2.sh` into the Kindle’s top-level `documents/` directory. Replace the previous launcher if present. Leave the embedded binary intact.
 2. Eject and disconnect. Open **Folio 2** in Library. Draw in a disposable notebook, choose **… → Close Folio** and reopen it to verify the strokes. Check sleep, unlock and return to Home before relying on the app. Reopen Folio after sleep.
 3. To import a PDF, close Folio, copy the file to `folio/import/` over USB and eject. Reopen Folio and choose **Sidebar → PDFs & imports**. Kindle imports are limited to 64 MiB.
@@ -34,6 +36,7 @@ Always close Folio and wait for the native screen before connecting USB.
 
 - **Ghosting or clock overlay** — Use **… → Refresh**. If Home reacts to touches, stop using Folio. Save `folio/folio-v2.log` before relaunching.
 - **Compatibility mode** — Create an empty file named `folio/ui-suspension-off` over USB to keep the native UI running. Framebuffer monitoring stays on. For pen issues, try `folio/pen-mode-off`. Remove either file to revert that setting.
+- **Blank screen after closing** — Allow a few seconds for Home to repaint. If the Kindle is still blank, press Power briefly to sleep and again to wake. Save `folio/folio-v2.log` before reopening Folio. Look for `requested native Home redraw` or `Home redraw unavailable`. The first confirms the system accepted the request. Only a device check can confirm that Home became visible.
 - **Frozen screen** — Wait about 45 seconds for recovery. If the Kindle remains unresponsive, hold Power for about 40 seconds, release it and let the Kindle restart. Recent changes may be lost.
 - **Uninstall** — Close Folio, back up the library, then remove `documents/Folio 2.sh` and `folio/native-v2/`. To clear downloaded software, move `folio/updates/` aside and keep a copy of its public trust.json. Keep the rest of `folio/`. This leaves cloud data untouched.
 - **Roll back** — Reinstall your saved launcher. Keep sync off until you verify library compatibility. Using an older client with a vault that has been reset can bring back deleted files.

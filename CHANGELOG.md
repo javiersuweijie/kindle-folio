@@ -2,6 +2,14 @@
 
 [Download the latest release](https://github.com/javiersuweijie/kindle-folio/releases/latest) · [Installation and recovery](docs/INSTALL.md)
 
+## 0.11.1 · Faster PDF turns and a cleaner exit
+
+- **PDFs** — Folio prepares the next and previous pages while you read. Annotations are drawn separately so edits stay current. A distant jump or a page that is still rendering can take longer.
+- **Software updates** — When an update is ready, tap **Close Folio** and open it again to try the new version. Close the trial normally to keep it. You can still cancel a pending update.
+- **Kindle Home** — After releasing the pen and touch screen and restoring the native interface, Folio asks the Kindle to redraw Home. It skips this request during sleep, wake and lock transitions.
+
+**Kindle owners** — [Replace the USB launcher once](docs/INSTALL.md#install-and-check) to get the Home fix. In-app updates replace the editor only. Keep your existing `folio/` folder.
+
 ## 0.11.0 · Folio for Windows
 
 - Open **Folio-Windows-x64.exe** on a Windows 10 or 11 x64 PC. Write with a pressure-sensitive Windows Ink pen or draw with a mouse.

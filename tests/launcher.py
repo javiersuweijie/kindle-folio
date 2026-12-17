@@ -42,7 +42,7 @@ def put(path,text):
 def install(d,case,guard):
     for name in ['bin','native-v2','sys/etc/upstart','sys/dev','sys/var/local/system','notes']:
         (d/name).mkdir(parents=True)
-    put(d/'sys/dev/fb0','STOCK')
+    put(d/'sys/dev/fb0','BLANK' if case=='blank' else 'STOCK')
     put(d/'sys/etc/prettyversion.txt','Kindle 5.18.2 (12345)' if case!='future' else 'Kindle 6.0')
     put(d/'sys/pillow','disabled' if case=='prepaused' else 'enabled')
     put(d/'sys/state','screenSaver' if case=='locked' else 'active')
@@ -89,7 +89,8 @@ for i in range(900):
     if P('close').exists():
         (s/'request').touch()
         if (s/'permit').exists():
-            P('sys/dev/fb0').write_text('SAVED')
+            P('sys/dev/fb0').write_text('BLANK' if case=='blank' else 'SAVED')
+            (s/'released').touch()
             (s/'panel').unlink()
             sys.exit(0)
     time.sleep(.02)
@@ -112,12 +113,23 @@ case "$*" in
 esac
 """)
     exe(d/'bin/lipc-set-prop',"""#!/bin/sh
+if [ "$*" = "com.lab126.appmgrd start app://com.lab126.booklet.home" ];then
+    echo request >>home-log
+    [ -f session/released ] && [ ! -s session/owned ] && [ ! -e session/pen-on ] || exit 12
+    case "$CASE" in nohome) exit 1;;hungHome) exec sleep 10;;esac
+    printf HOME >sys/dev/fb0
+    exit 0
+fi
 [ "$1 $2" = "com.lab126.pillow disableEnablePillow" ] || exit 9
 echo "$3" >>changes
 case "$3" in
 disable) echo disabled >sys/pillow; [ "$CASE" != partial ] ;;
 enable)
  if [ "$CASE" = retry ] && [ ! -e retried ];then touch retried;exit 1;fi
+ if [ "$CASE" = lateSleep ];then
+    echo screenSaver >sys/state
+    printf LOCKED >sys/dev/fb0
+ fi
  echo enabled >sys/pillow ;;
 *) exit 9 ;;
 esac
@@ -245,7 +257,15 @@ def run(d,case,guard):
         if case in ('unsupported','locked','pinnowatcher'):assert not (d/'editorpid').exists()
         if case in ('sleep','wake','pin','sleephang','lost','button','pinlate','lockframe'):assert fb.read_text()=='LOCKED'
         if case in ('earlycrash','crash','hang','noframe'):assert fb.read_text()=='STOCK'
-        if case in ('normal','retry','liveoff','fallback'):assert fb.read_text()=='SAVED'
+        if case in ('normal','retry','liveoff','fallback','blank'):
+            assert fb.read_text()=='HOME' and read('home-log')=='request'
+            assert 'requested native Home' in log()
+        if case in ('nohome','hungHome'):
+            assert fb.read_text()=='SAVED' and 'Home redraw unavailable' in log()
+        if case=='lateSleep':assert fb.read_text()=='LOCKED'
+        if case in ('sleep','wake','button','pin','pinlate','lockframe','lost','locked','lateSleep',
+                    'guardcrash','unknown','interrupted','sleephang','pinnowatcher'):
+            assert not (d/'home-log').exists()
         if case in ('hang','crash','sleephang'):assert read('resets')=='reset'
         if case=='retry':assert read('changes').splitlines()==['disable','enable','enable']
         if case=='interrupted':assert 'paused statusbar' in log() and 'paused chromebar' not in log()
@@ -261,7 +281,7 @@ with tempfile.TemporaryDirectory() as td:
     root=Path(td)
     guard=root/'guard'
     build_guard(guard)
-    for case in ('normal','pin','sleep','wake','button','pinlate','lockframe','lost','prepaused','partial','interrupted',
+    for case in ('normal','blank','nohome','hungHome','lateSleep','pin','sleep','wake','button','pinlate','lockframe','lost','prepaused','partial','interrupted',
         'hang','crash','guardcrash','sleephang','noframe','earlycrash','unsupported','locked','pinnowatcher',
         'retry','wrongpid','future','otherdevice','fallback','recovery','liveoff','nowatcher','missing',
         'writeonly','unknown','slow'):

@@ -246,6 +246,12 @@ impl App {
         if self.updates.child.is_some() {
             return Err("Update in progress".into());
         }
+        if cmd == "quit"
+            && (self.updates.state.pending.is_some() || self.updates.state.trial.is_some())
+        {
+            // Use the regular quit path, including ink flush and trial confirmation.
+            return self.action("quit");
+        }
         if matches!(cmd, "download" | "check") {
             if self.job.is_some() {
                 return Err("Wait for the current job to finish".into());
@@ -287,13 +293,14 @@ impl App {
         let mut primary = Some(("Check for updates", "check"));
         let mut secondary = None;
         let title = if trial {
-            primary = None;
-            lines.push("Close Folio normally to keep this editor.".into());
+            primary = Some(("Close Folio", "quit"));
+            lines.push("Close Folio to keep this editor.".into());
             lines.push("An interrupted first session restores the previous version.".into());
             "Trying the new editor".to_owned()
         } else if let Some(slot) = pending {
-            primary = Some(("Cancel update", "cancel"));
-            lines.push("Close Folio normally, then reopen it to try the update.".into());
+            primary = Some(("Close Folio", "quit"));
+            secondary = Some(("Cancel update", "cancel"));
+            lines.push("Close Folio, then open it again to try this editor.".into());
             lines.push("Your current editor is still available for recovery.".into());
             format!(
                 "Ready to try Folio {}",

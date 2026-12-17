@@ -547,7 +547,26 @@ impl Board {
     pub fn paper(&mut self, b: &Book, pdf: Option<&pdf::Paper>, v: View) {
         self.clear(BG);
         if let Some(p) = pdf {
-            Self::blit(&mut self.pix, &p.pix, v.rect(p.area))
+            // Hayro already rasterizes an opaque page at the panel's fit
+            // resolution. Snap its origin to the closest physical pixel so
+            // we can copy complete rows without resampling text or diagrams.
+            let r = v.rect(p.area);
+            let x = (r.x * K).round() as i32;
+            let y = (r.y * K).round() as i32;
+            let w = p.pix.width() as i32;
+            let h = p.pix.height() as i32;
+            if v.z == 1. && x >= 0 && y >= 0 && x + w <= W && y + h <= H {
+                let stride = W as usize * 4;
+                let start = ((y * W + x) * 4) as usize;
+                for (dst, src) in self.pix.data_mut()[start..]
+                    .chunks_mut(stride)
+                    .zip(p.pix.data().chunks_exact(w as usize * 4))
+                {
+                    dst[..src.len()].copy_from_slice(src);
+                }
+            } else {
+                Self::blit(&mut self.pix, &p.pix, r)
+            }
         } else if !b.is_pdf() {
             let pitch = match b.paper.as_str() {
                 "lines" => 36.,

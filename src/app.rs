@@ -85,7 +85,7 @@ pub struct App {
     pub board: Board,
     pub books: Vec<Book>,
     pub idx: usize,
-    pub doc: Option<pdf::Document>,
+    pub pdf_cache: pdf::PageCache,
     pub pdf: Option<pdf::Paper>,
     pub view: View,
     pub tool: usize,
@@ -183,7 +183,7 @@ impl App {
             board: Board::new(),
             books,
             idx,
-            doc: None,
+            pdf_cache: pdf::PageCache::default(),
             pdf: None,
             view: View::default(),
             tool: 2,
@@ -297,16 +297,18 @@ impl App {
         self.show("edit")
     }
     pub(crate) fn load_pdf(&mut self) -> R<()> {
-        self.pdf = None;
-        if let Some(i) = self.b().pages[self.b().pos].pdf {
-            if self.doc.is_none() {
-                self.doc = Some(pdf::Document::open(
-                    &root().join("documents").join(&self.b().pdf),
-                )?);
-            }
-            self.pdf = Some(self.doc.as_ref().unwrap().render(i)?);
+        self.pdf_cache.show(&self.books[self.idx], &mut self.pdf)
+    }
+    pub(crate) fn warm_pdf(&mut self) {
+        if self.menu.is_empty()
+            && !self.writing()
+            && self.job.is_none()
+            && self
+                .last_ink
+                .is_none_or(|t| t.elapsed() > Duration::from_millis(350))
+        {
+            self.pdf_cache.idle();
         }
-        Ok(())
     }
     // At most one snapshot is being written. New strokes arriving during
     // that write collapse into a single newer snapshot, never a queue of books.
@@ -439,10 +441,8 @@ impl App {
                 self.back.remove(0);
             }
         }
-        if id != self.idx {
-            self.doc = None
-        }
         self.lasso.clear();
+        let changed_book = self.idx != id;
         self.idx = id;
         self.bm().pos = pos;
         self.sel = None;
@@ -451,7 +451,9 @@ impl App {
         self.redo.clear();
         self.view = View::default();
         self.b().save()?;
-        put(&root().join("last-book"), self.b().id.as_bytes())?;
+        if changed_book {
+            put(&root().join("last-book"), self.b().id.as_bytes())?;
+        }
         self.load_pdf()
     }
     pub(crate) fn add_book(&mut self, b: Book) -> R<()> {
@@ -490,7 +492,7 @@ impl App {
                 items: vec![],
             })
             .collect();
-        drop(doc);
+        self.pdf_cache.open(&b.pdf, doc);
         self.add_book(b)
     }
     pub fn links(&self) -> Vec<usize> {
@@ -1164,7 +1166,8 @@ impl App {
         self.draw_group();
         self.overlay();
         self.board.publish(a(0., 0., 744., 992.), false);
-        self.dirty = false
+        self.dirty = false;
+        self.warm_pdf();
     }
 }
 impl App {

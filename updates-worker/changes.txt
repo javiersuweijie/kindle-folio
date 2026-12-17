@@ -1,3 +1,4 @@
-Folio now runs on Windows x64. Download the EXE and open it to start writing.
-Use a pen or mouse, import linked PDFs and sync with your Kindle or Mac.
-Windows can verify, install and roll back editor updates from GitHub Releases.
+Folio is available for Windows x64 alongside Kindle and Mac.
+Folio prepares nearby PDF pages while you read so page turns feel faster.
+Close Folio directly from Software updates, then open it again to try the new editor.
+Kindle owners, replace Folio 2.sh over USB once to get the Home redraw fix. Keep your folio folder.

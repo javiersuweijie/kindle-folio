@@ -783,6 +783,29 @@ fn supervise(watcher: &mut Watcher, editor_path: &Path) -> i32 {
     }
     if !ledger.restore() || failed || has("pen-on") {
         rc = 1;
+    } else if permit && has("released") && !boundary() {
+        // The scriptlet can capture a blank frame while Library is closing.
+        // Refreshing that frame again cannot reconstruct the Home UI. Let
+        // Kindle paint it after the renderer ledger and input are released.
+        // Recheck power *after* restoration, which can involve several retries.
+        if watcher.active() && (!watched || watcher.alive()) && !boundary() && (watched || !pin()) {
+            let requested = command(
+                "lipc-set-prop",
+                &[
+                    "com.lab126.appmgrd",
+                    "start",
+                    "app://com.lab126.booklet.home",
+                ],
+                900,
+            );
+            if requested.is_some() {
+                eprintln!("Recovery: requested native Home redraw");
+            } else {
+                eprintln!("Recovery: Home redraw unavailable, keeping panel handoff");
+            }
+        } else {
+            eprintln!("Recovery: skipping Home redraw at power boundary");
+        }
     }
     rc
 }
