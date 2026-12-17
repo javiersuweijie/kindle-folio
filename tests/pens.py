@@ -1,5 +1,7 @@
 """Exercise the editor input path, saved vectors and pixels, including on ARM."""
+import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -89,6 +91,75 @@ with tempfile.TemporaryDirectory() as tmp:
         diff = ImageChops.difference(body(image), body(gray(file)))
         assert not diff.getbbox(), (file, diff.getbbox())
     print("PASS graphite pressure and grain, fountain speed, felt joins and crossings, identical redraw and reopen")
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    (root/"books").mkdir()
+    (root/"last-book").write_text("abc-a-8")
+    book().write_text(json.dumps(dict(id="abc-a-8", title="Felt", folder="Test", paper="blank",
+                                      pages=[dict(items=[])])))
+    steps = choose(716)
+    # Draw three passes without lifting. Dense samples must behave like
+    # three long segments, right out to the rounded ends.
+    for i in range(4):
+        y = 150 + i*60
+        xs = list(range(320, 481, 2))
+        steps += choose(801, 216 + 62*i)
+        steps += drag([(128, y), (256, y), (128, y), (256, y)])
+        steps += drag([(x, y) for x in xs + xs[-2::-1] + xs[1:]])
+    steps += drag([(x, 424 + x % 2) for x in range(128, 481)])
+    steps += drag([(128, 500), (132, 500), (129, 500), (480, 500), (479, 500)])
+    steps += drag([(128, 580), (480, 580)]) * 2
+    steps += drag([(128, 640)] * 2)
+    steps += drag([(320, 640)] * 2) * 2
+    steps += drag([(135 + .72*i + 16*math.sin(i*.15), 755 + 17*math.cos(i*.15))
+                   for i in range(385)])
+    run(steps + f"shot {root}/felt.png\n" + undo + redo + f"shot {root}/again.png\n")
+    page = gray("felt.png")
+    for i, radius in enumerate((6, 12, 20, 35)):
+        y = 375 + i*150
+        for left, right in [(320, 640), (800, 1200)]:
+            cap = radius - 2
+            sample = page.crop((left-cap, y-1, right+cap, y+1)).getextrema()
+            assert 60 <= sample[0] <= sample[1] <= 69, (radius, left, sample)
+    # Pen jitter should not accumulate at the edges or leave a spot at lift.
+    assert page.crop((250, 1000, 1250, 1110)).getextrema()[0] >= 151
+    assert page.crop((292, 1248, 1228, 1252)).getextrema()[0] >= 151
+    assert 151 <= page.getpixel((320, 1600)) <= 157
+    for xy in [(320, 1450), (900, 1450), (800, 1600)]:
+        assert 94 <= page.getpixel(xy) <= 102
+    assert page.crop((235, 1790, 1170, 1980)).getextrema()[0] >= 151
+    run(f"shot {root}/reopened.png\n")
+    for file in ["again.png", "reopened.png"]:
+        assert not ImageChops.difference(page, gray(file)).crop((200, 290, 1430, 2000)).getbbox(), file
+    print("PASS all felt widths, sparse and dense turns, tip jitter, taps, layering, undo and reopen")
+
+    def mirror(ok=True):
+        res = subprocess.run([*sys.argv[1:], "--worker", "mirror"], capture_output=True,
+                             env=dict(os.environ, FOLIO_ROOT=tmp), timeout=120)
+        assert (res.returncode == 0) == ok, res.stderr
+        return (root/"worker-v2.txt").read_text()
+
+    mirror()
+    preview = root/"notes/Folio/Felt/Pages/Page-001.png"
+    fixed = preview.read_bytes()
+    assert gray(preview).crop((320, 824, 640, 826)).getextrema() == (66, 66)
+    # Simulate the previous renderer's cached preview with unchanged vectors.
+    cache = root/"folio-v2-mirror.json"
+    state = json.loads(cache.read_text())
+    key = "Ink/HTMD_abc-a-8_1.png"
+    old = b"previous renderer"
+    state.pop("felt_v2")
+    state["owned"][key] = hashlib.sha256(old).hexdigest()
+    preview.write_bytes(old)
+    cache.write_text(json.dumps(state))
+    assert "1 pages updated" in mirror() and preview.read_bytes() == fixed
+    assert "0 pages updated" in mirror()
+    cache.write_text(json.dumps(state))
+    preview.write_bytes(b"external edit")
+    assert "Externally edited file kept" in mirror(ok=False)
+    assert preview.read_bytes() == b"external edit"
+    print("PASS refreshed felt PNG once, preserved externally edited preview")
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)

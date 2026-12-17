@@ -80,6 +80,126 @@ fn grain(x: i32, y: i32) -> f32 {
     (h >> 24) as f32 / 255.
 }
 
+// Track the maximum ink laid down by one local pass. Two overlapping
+// windows follow the tip. This keeps the scratch space independent of the
+// length of a stroke and lets a distant self-crossing lay down another coat.
+#[derive(Default)]
+struct Window {
+    left: i32,
+    top: i32,
+    side: i32,
+    ink: Vec<u8>,
+}
+
+impl Window {
+    fn center(&mut self, x: f32, y: f32, radius: f32) {
+        // Bound the allocation even for a malformed width in an imported page.
+        let half = (4. * radius).ceil().clamp(4., 600.) as i32 + 2;
+        self.side = 2 * half;
+        self.left = (x as i32).saturating_sub(half);
+        self.top = (y as i32).saturating_sub(half);
+        self.ink.clear();
+        self.ink.resize((self.side * self.side) as usize, 0);
+    }
+
+    fn contains_tip(&self, x: f32, y: f32, radius: f32) -> bool {
+        let (u, v) = (x - self.left as f32, y - self.top as f32);
+        let end = self.side as f32 - radius;
+        u >= radius && v >= radius && u <= end && v <= end
+    }
+
+    #[inline]
+    fn index(&self, x: i32, y: i32) -> Option<usize> {
+        let col = x.wrapping_sub(self.left);
+        let row = y.wrapping_sub(self.top);
+        if col as u32 >= self.side as u32 || row as u32 >= self.side as u32 {
+            None
+        } else {
+            Some((row * self.side + col) as usize)
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct FeltPass {
+    current: Window,
+    previous: Window,
+    // Distance-weighted mean of recent unit directions and the turning point.
+    heading: (f32, f32),
+    tip: (f32, f32),
+}
+
+impl FeltPass {
+    fn advance(&mut self, p: (f32, f32), q: (f32, f32), radius: f32, first: bool) -> (f32, f32) {
+        // Measure turns in view coordinates, independent of antialiasing.
+        let r = radius / K;
+        if first {
+            self.heading = (0., 0.);
+            self.tip = p;
+        }
+        let (hx, hy) = self.heading;
+        let (dx, dy) = (q.0 - self.tip.0, q.1 - self.tip.1);
+        let dot = hx * dx + hy * dy;
+        let strength = hx.hypot(hy);
+        let travel = dx.hypot(dy);
+        // Keep the turning point through a small recoil. Only begin another
+        // coat after a clear change of direction and a sustained return.
+        let backwards = strength >= 0.6 && dot < -0.75 * strength * travel;
+        let reverse = backwards && travel >= 0.65 * r;
+        let start = if reverse { self.tip } else { p };
+        if (!backwards || reverse) && travel > 0. {
+            // Smooth over one tip diameter, independent of sample rate.
+            // Small loops cancel out instead of repeatedly starting a coat.
+            let weight = -(-travel / (2. * r)).exp_m1();
+            let keep = if reverse { 0. } else { 1. - weight };
+            self.heading = (
+                hx * keep + weight * dx / travel,
+                hy * keep + weight * dy / travel,
+            );
+            self.tip = q;
+        }
+        if first || reverse {
+            self.previous.side = 0;
+            self.current.center(q.0 * K, q.1 * K, radius + 0.5);
+        } else if !self.current.contains_tip(q.0 * K, q.1 * K, radius + 0.5) {
+            std::mem::swap(&mut self.previous, &mut self.current);
+            self.current.center(q.0 * K, q.1 * K, radius + 0.5);
+        }
+        start
+    }
+
+    #[inline]
+    fn opacity(&mut self, x: i32, y: i32, d2: f32, r: f32) -> u32 {
+        // 42% ink. Add only the difference at antialiased edges, accounting
+        // for the paper already obscured by the previous deposit.
+        const DENSITY: u8 = 107;
+        let slot = self.current.index(x, y);
+        let mut old = slot.map_or(0, |i| self.current.ink[i]);
+        if old == DENSITY {
+            return 0;
+        }
+        if let Some(i) = self.previous.index(x, y) {
+            old = old.max(self.previous.ink[i]);
+        }
+        let target = if d2 <= (r - 1.).powi(2) {
+            DENSITY
+        } else {
+            ((r - d2.sqrt()) * DENSITY as f32 + 0.5) as u8
+        };
+        if let Some(i) = slot {
+            self.current.ink[i] = target.max(old);
+        }
+        if old == 0 {
+            return target as u32;
+        }
+        if old >= target {
+            return 0;
+        }
+        let remaining = 255 - old as u32;
+        (255 * (target - old) as u32 + remaining / 2) / remaining
+    }
+}
+
 impl Board {
     // Walk a narrow strip even when a long diagonal spans the whole display.
     pub fn styled_segment(&mut self, v: View, p: Pt, q: Pt, o: &Item, first: bool) -> Area {
@@ -90,6 +210,11 @@ impl Board {
             |pressure: f32| (o.brush.radius(pressure.clamp(0., 1.)) * o.size * scale).max(0.65);
         let (r0, r1) = (radius(p[2]), radius(q[2]));
         let r = r0.max(r1) + 0.5;
+        let (x, y) = if o.brush == Brush::Felt {
+            self.felt.advance((x, y), (u, w), r0, first)
+        } else {
+            (x, y)
+        };
         let (dx, dy) = ((u - x) * K, (w - y) * K);
         let len2 = dx * dx + dy * dy;
         let inv = 1. / len2.max(0.0001);
@@ -116,27 +241,16 @@ impl Board {
                 if d2 >= r * r {
                     continue;
                 }
-                let coverage = (r0 + (r1 - r0) * t + 0.5 - d2.sqrt()).clamp(0., 1.);
-                if coverage <= 0. {
-                    continue;
-                }
-                let pressure = p[2] + t * (q[2] - p[2]);
-                let mut alpha = coverage;
                 let mut shade = o.gray;
-                match o.brush {
-                    Brush::Felt => {
-                        // The previous segment already laid ink under its end
-                        // cap. Deposit only the missing coverage. A later pass
-                        // through that pixel, even on this same stroke, builds up.
-                        const DENSITY: f32 = 0.42;
-                        let cap = if first {
-                            0.
-                        } else {
-                            (r0 + 0.5 - (a * a + b * b).sqrt()).clamp(0., 1.)
-                        };
-                        alpha = DENSITY * (coverage - cap).max(0.) / (1. - DENSITY * cap);
+                let opacity = if o.brush == Brush::Felt {
+                    self.felt.opacity(col, row, d2, r)
+                } else {
+                    let coverage = (r0 + (r1 - r0) * t + 0.5 - d2.sqrt()).clamp(0., 1.);
+                    if coverage <= 0. {
+                        continue;
                     }
-                    Brush::Pencil => {
+                    if o.brush == Brush::Pencil {
+                        let pressure = p[2] + t * (q[2] - p[2]);
                         // Paper grain is stationary in page space, not randomized
                         // each time the selection or display is redrawn.
                         let gx = ((col as f32 + 0.5 - v.dx * K) / v.z).floor() as i32;
@@ -147,14 +261,13 @@ impl Board {
                             .clamp(0., 1.);
                         shade = (255. - (255. - shade as f32) * tone).round() as u8;
                     }
-                    _ => {}
-                }
-                if alpha <= 0. {
+                    (coverage * 255.).round() as u32
+                };
+                if opacity == 0 {
                     continue;
                 }
                 let j = ((row * W + col) * 4) as usize;
                 let pixel = &mut data[j..j + 4];
-                let opacity = (alpha * 255.).round() as u32;
                 for c in &mut pixel[..3] {
                     let ink = if o.brush == Brush::Fountain {
                         shade

@@ -1,5 +1,4 @@
-Text boxes open even if the pen moves during a tap.
-Drag with Text to set the box width.
-Tap a title or transcript while editing to move the cursor.
-Drag across text, then tap Delete or type a replacement.
-Use Select all to replace an entire field.
+Felt marker fills stay even at the start of a return stroke.
+Small pen movements leave smoother edges.
+Cross a stroke or draw over it again to build a darker shade.
+Existing felt strokes and Obsidian previews get the fix too.

@@ -264,7 +264,11 @@ fn mirror_vault(publish_books: bool) -> R<usize> {
                 // protects vault files edited outside Folio.
                 h.insert_str(0, "marker-v2:");
             }
-            if state["versions"][&rel] != h || !notes().join(&image).exists() {
+            // Refresh old felt previews once per image. Keep this cache local
+            // so older editors accept the new PNG without re-exporting it.
+            let felt = p.items.iter().any(|o| o.brush == Brush::Felt);
+            let refresh = felt && state["felt_v2"][&rel] != state["owned"][&rel];
+            if refresh || state["versions"][&rel] != h || !notes().join(&image).exists() {
                 let data = if simple {
                     svg(&p.items)
                 } else {
@@ -291,6 +295,9 @@ fn mirror_vault(publish_books: bool) -> R<usize> {
                     }
                 } else {
                     state["versions"][&rel] = Value::String(h);
+                    if felt {
+                        state["felt_v2"][&rel] = state["owned"][&rel].clone();
+                    }
                     count += 1;
                 }
             }

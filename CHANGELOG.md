@@ -2,7 +2,15 @@
 
 [Download the latest release](https://github.com/javiersuweijie/kindle-folio/releases/latest) · [Installation and recovery](docs/INSTALL.md)
 
-## 0.10.3 · Text boxes and pen selection
+## 0.10.4 · Smoother felt marker
+
+[Compare the same strokes in both Kindle builds under ARM emulation](docs/images/felt.png)
+
+- Shade back and forth with **Felt marker**. A return stroke now covers the rounded end, so the start of a fill stays the same shade as the middle.
+- Small pen movements no longer leave dark ridges along the edge. Cross a line or lift the pen and draw over it to build a darker shade.
+- Existing felt strokes use the new rendering when you open a page. Folio refreshes its Obsidian previews and keeps any previews you edited yourself.
+
+## [0.10.3](https://github.com/javiersuweijie/kindle-folio/releases/tag/v0.10.3) · Text boxes and pen selection
 
 ### Create or edit a text box
 

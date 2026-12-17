@@ -20,6 +20,7 @@ pub const ITALIC: usize = 4;
 pub struct Board {
     pub pix: Pixmap,
     gray: Vec<u8>,
+    pub(super) felt: FeltPass,
     fonts: Vec<Font>,
     glyphs: GlyphBank,
     glyph_bytes: usize,
@@ -50,6 +51,7 @@ impl Board {
         let mut b = Self {
             pix: Pixmap::new(W as u32, H as u32).unwrap(),
             gray: vec![255; (W * H) as usize],
+            felt: FeltPass::default(),
             fonts,
             glyphs: HashMap::new(),
             glyph_bytes: 0,
