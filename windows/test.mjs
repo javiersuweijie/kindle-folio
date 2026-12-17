@@ -30,14 +30,17 @@ try {
   save("settings.json", { manual: true });
   launch();
   const title = "Windows 筆記";
-  const [book, undo, redo, pdf] = run(["--script"], [
+  const [book, undo, redo, missing, pdf] = run(["--script"], [
     "key 49 1", "paste " + Buffer.from(title).toString("hex"), "key 28 0",
     "pen down 320 400 0.5", "pen move 440 460 0.8", "pen up 520 530 0.6",
     "state", "key 44 1", "state", "key 44 3", "state",
+    "import " + windowsPath(join(root, "absent.pdf")), "state",
     "import " + windowsPath(resolve("tests/Folio-One-Week.pdf")), "state", "",
   ].join("\n"));
   assert.equal(book.title, title);
   assert.deepEqual([book.items, undo.items, redo.items], [1, 0, 1]);
+  assert.equal(missing.bookId, book.bookId);
+  assert.ok(missing.status);
   assert.equal(pdf.pages, 12);
   assert.equal(pdf.links.length, 18);
   const stored = join(root, "books", book.bookId + ".json");

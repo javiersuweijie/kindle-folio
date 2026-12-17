@@ -137,7 +137,11 @@ pub fn run(args: &[String]) -> R<()> {
             if app.dirty {
                 app.repaint();
             }
-            app.input(&line?)?;
+            // Treat recoverable input errors like the window and Unix host.
+            if let Err(error) = app.input(&line?) {
+                app.say(&error.to_string());
+                eprintln!("{error}");
+            }
             if app.quit {
                 break;
             }
