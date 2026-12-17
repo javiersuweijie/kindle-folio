@@ -104,6 +104,36 @@ test("GitHub notes and downloads use the signed release, with a separate optiona
       "catalog/0.10.1.json",
       "channels/stable.json",
     ]);
+    // Current GitHub releases serve one Windows download for both first
+    // installation and updates. The existing raw Mac and Kindle URLs stay valid.
+    const windows = Buffer.alloc(9000);
+    windows.write("MZ");
+    windows.writeUInt32LE(64, 60);
+    windows.write("PE", 64);
+    windows.writeUInt16LE(0x8664, 68);
+    windows.writeUInt16LE(2, 86);
+    windows.writeUInt16LE(0x20b, 88);
+    windows.write("folio-engine/" + version + "/schema1", 128);
+    windows.write(trust.publicKey, 256);
+    const pack = () => run(process.execPath,
+      [script, "pack", version, "kindle", "macos", "changes.txt", "all", "windows.exe"],
+      { env: { FOLIO_KEY_FILE: join(dir, "keys/signing.pem") }, stdio: "pipe" });
+    write("windows.exe", windows);
+    pack();
+    prepare(join(dir, "all"), join(dir, "builds"), join(dir, "current"), trust, []);
+    const signed = JSON.parse(load("current/manifest.json"));
+    const all = { ...engines, "windows-x64": load("current/Folio-Windows-x64.exe") };
+    verifyRelease(signed, all, key);
+    assert.deepEqual(all["windows-x64"], windows);
+    assert.match(load("all/notes.md").toString(), /download\/v0.10.1\/Folio-Windows-x64\.exe/);
+    assert.match(load("current/SHA256.txt").toString(), /  Folio-Windows-x64\.exe/);
+    assert.equal(readdirSync(join(dir, "current")).length, 7);
+    assert.throws(() => verifyRelease(signed, engines, key), /Missing Windows/);
+    signed.targets["windows-x64"].signature = signed.targets.kindle.signature;
+    assert.throws(() => verifyRelease(signed, all, key), /signature/);
+    windows.writeUInt16LE(0xaa64, 68);
+    write("windows.exe", windows);
+    assert.throws(pack, /Wrong engine architecture/);
     write("r2-upload/catalog/0.10.1.json", "{}");
     assert.throws(() => loadRelease(folder), /disagree/);
   } finally {

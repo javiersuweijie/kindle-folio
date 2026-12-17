@@ -35,6 +35,10 @@ function releaseNotes(record) {
     `- **Kindle Scribe (1st generation)** — [Download the installer](${download}/Folio-Kindle-Scribe.zip). Extract the ZIP and copy \`Folio 2.sh\` into \`documents/\` over USB. Requires Library scriptlet support.`,
     `- **Apple Silicon Mac** — [Download the app](${download}/Folio-Mac-M1.zip). Extract the ZIP and move \`Folio.app\` to Applications.`,
     "",
+    ...(record.targets["windows-x64"] ? [
+      `- **Windows x64** — [Download Folio for Windows](${download}/Folio-Windows-x64.exe). Save the file in a permanent folder and run it. No installer required.`,
+    ] : []),
+    "",
     "**Already using Folio 0.10.1 or later?** Open **Sidebar → Sync & services → Software updates**. The raw editor files and manifest are for in-app updates.",
     "",
     `[Installation and recovery guide](${repo}/blob/${tag}/docs/INSTALL.md)`,
@@ -50,10 +54,11 @@ export function prepare(folder, builds, dir, trust, tags) {
     kindle: readFileSync(join(folder, "kindle")),
     macos: readFileSync(join(folder, "macos")),
   };
+  if (record.targets["windows-x64"]) engines["windows-x64"] = readFileSync(join(folder, "windows-x64"));
   verifyRelease(record, engines, publicKeyFromTrust(trust));
   for (const engine of Object.values(engines)) {
     if (!engine.includes(Buffer.from(trust.publicKey)))
-      throw new Error("Build both editors with the repository FOLIO_TRUST_JSON public key");
+      throw new Error("Build all editors with the repository FOLIO_TRUST_JSON public key");
   }
   writeFileSync(join(folder, "notes.md"), releaseNotes(record));
   const assets = resolve(dir);
@@ -61,7 +66,7 @@ export function prepare(folder, builds, dir, trust, tags) {
   const manifest = JSON.stringify(record);
   writeFileSync(join(assets, "manifest.json"), manifest);
   for (const [platform, data] of Object.entries(engines))
-    writeFileSync(join(assets, "folio-" + platform), data);
+    writeFileSync(join(assets, platform === "windows-x64" ? "Folio-Windows-x64.exe" : "folio-" + platform), data);
 
   const zip = (cwd, name, files) =>
     execFileSync("zip", ["-q", "-X", join(assets, name), ...files], { cwd });

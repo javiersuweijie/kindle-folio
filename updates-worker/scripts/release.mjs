@@ -57,7 +57,12 @@ export function verifyRelease(record, engines, key) {
     buildNumber(version) === build && channel === (version.includes("-") ? "beta" : "stable"),
     "Invalid release",
   );
-  for (const platform of ["kindle", "macos"]) {
+  const platforms = ["kindle", "macos"];
+  if (targets["windows-x64"] || engines["windows-x64"]) {
+    check(targets["windows-x64"] && engines["windows-x64"], "Missing Windows editor or signature");
+    platforms.push("windows-x64");
+  }
+  for (const platform of platforms) {
     const { payload, signature } = targets[platform];
     check(
       verify(null, Buffer.from(payload), key, Buffer.from(signature, "base64")),
@@ -97,7 +102,14 @@ function init(origin, dir) {
   console.log("Keep signing.pem private. Copy only trust.json to each device's updates folder.");
 }
 
-function signedEditors(version, kindle, macos, notes, key) {
+function windowsX64(data) {
+  const pe = data.readUInt32LE(60);
+  return data.readUInt16LE(0) === 0x5a4d && pe >= 64 && pe + 26 <= data.length &&
+    data.readUInt32LE(pe) === 0x4550 && data.readUInt16LE(pe + 4) === 0x8664 &&
+    (data.readUInt16LE(pe + 22) & 0x2002) === 2 && data.readUInt16LE(pe + 24) === 0x20b;
+}
+
+function signedEditors(version, kindle, macos, notes, key, windows) {
   check(createPublicKey(key).asymmetricKeyType === "ed25519", "Expected Ed25519 key");
   const changes = readFileSync(notes, "utf8").trim().split(/\r?\n/).filter(Boolean);
   check(
@@ -113,12 +125,15 @@ function signedEditors(version, kindle, macos, notes, key) {
     targets: {},
   };
   const engines = {};
-  for (const [platform, path] of Object.entries({ kindle, macos })) {
+  // Legacy Worker migrations still only accept Kindle and Mac.
+  const paths = { kindle, macos };
+  if (windows) paths["windows-x64"] = windows;
+  for (const [platform, path] of Object.entries(paths)) {
     const data = readFileSync(path);
     check(data.length > 8192 && data.length <= 48 * 1024 * 1024, "Check engine size");
     const arm = data.subarray(0, 6).toString("hex") === "7f454c460101" && data.readUInt16LE(18) === 40;
     const apple = data.subarray(0, 8).toString("hex") === "cffaedfe0c000001";
-    check(platform === "kindle" ? arm : apple, "Wrong engine architecture for " + platform);
+    check(platform === "kindle" ? arm : platform === "macos" ? apple : windowsX64(data), "Wrong engine architecture for " + platform);
     check(
       data.includes(Buffer.from("folio-engine/" + version + "/schema1")),
       "Engine version does not match tag",
@@ -129,7 +144,7 @@ function signedEditors(version, kindle, macos, notes, key) {
   return { record, engines };
 }
 
-function pack(version, kindle, macos, notes, dir) {
+function pack(version, kindle, macos, notes, dir, windows) {
   check(
     process.env.FOLIO_SIGNING_KEY || process.env.FOLIO_KEY_FILE,
     "Set FOLIO_SIGNING_KEY or FOLIO_KEY_FILE",
@@ -137,7 +152,7 @@ function pack(version, kindle, macos, notes, dir) {
   const key = createPrivateKey(
     process.env.FOLIO_SIGNING_KEY || readFileSync(process.env.FOLIO_KEY_FILE),
   );
-  const { record, engines } = signedEditors(version, kindle, macos, notes, key);
+  const { record, engines } = signedEditors(version, kindle, macos, notes, key, windows);
   mkdirSync(dir, { recursive: true });
   for (const [platform, data] of Object.entries(engines)) writeFileSync(join(dir, platform), data);
   writeFileSync(join(dir, "release.json"), JSON.stringify(record));
@@ -181,9 +196,9 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   const [op, ...args] = process.argv.slice(2);
   if (op === "init" && args.length === 2) init(...args);
   else if (op === "bridge" && args.length === 2) bridge(...args);
-  else if (op === "pack" && args.length === 5) pack(...args);
+  else if (op === "pack" && [5, 6].includes(args.length)) pack(...args);
   else
     throw new Error(
-      "Use init HTTPS_ORIGIN NEW_DIRECTORY, bridge VERSION KEY_DIRECTORY, or pack VERSION KINDLE_ENGINE MAC_ENGINE NOTES OUTPUT",
+      "Use init HTTPS_ORIGIN NEW_DIRECTORY, bridge VERSION KEY_DIRECTORY, or pack VERSION KINDLE_ENGINE MAC_ENGINE NOTES OUTPUT [WINDOWS_EXE]",
     );
 }

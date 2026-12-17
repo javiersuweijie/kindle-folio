@@ -612,7 +612,7 @@ impl App {
                 {
                     row("link-2", &line, "noop")
                 }
-                if cfg!(target_os = "macos") {
+                if cfg!(any(windows, target_os = "macos")) {
                     row("external-link", "Open in browser", "browse")
                 }
                 row("x", "Close", "close");

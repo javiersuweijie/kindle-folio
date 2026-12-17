@@ -8,8 +8,8 @@ const MANIFEST: &str = "manifest.json";
 
 fn endpoint(t: &Trust, api: bool) -> String {
     // Same loopback-only host test harness as the original updater. Never
-    // compiled into a Kindle or Mac build.
-    #[cfg(all(target_os = "linux", not(feature = "kindle")))]
+    // compiled into a Windows, Kindle or Mac release executable.
+    #[cfg(any(all(windows, test), all(target_os = "linux", not(feature = "kindle"))))]
     if t.origin.starts_with("http://127.0.0.1") {
         return t.origin.clone();
     }
@@ -145,7 +145,11 @@ pub(super) fn latest(t: &Trust, beta: bool) -> R<(Envelope, Option<String>)> {
 
 pub(super) fn download(t: &Trust, version: &str) -> R<ureq::Response> {
     // version has already passed signature, compatibility and build() checks.
-    let asset = format!("folio-{PLATFORM}");
+    let asset = if cfg!(windows) {
+        "Folio-Windows-x64.exe".to_owned()
+    } else {
+        format!("folio-{PLATFORM}")
+    };
     let path = format!("/{REPO}/releases/download/v{version}/{asset}");
     get(t, &path, &asset)
 }

@@ -2,7 +2,14 @@
 
 [Download the latest release](https://github.com/javiersuweijie/kindle-folio/releases/latest) · [Installation and recovery](docs/INSTALL.md)
 
-## 0.10.4 · Smoother felt marker
+## 0.11.0 · Folio for Windows
+
+- Open **Folio-Windows-x64.exe** on a Windows 10 or 11 x64 PC. Write with a pressure-sensitive Windows Ink pen or draw with a mouse.
+- Press **Ctrl+N** for a notebook or **Ctrl+O** for a PDF. Use the same WebDAV settings as your Kindle or Mac to sync notebooks, Markdown and PDF annotations.
+- Find your library under **File → Open Folio folder**. Open its `notes` folder in Obsidian.
+- Use **File → Software updates** for signed updates and rollback. [Read the Windows guide](docs/INSTALL.md#windows).
+
+## [0.10.4](https://github.com/javiersuweijie/kindle-folio/releases/tag/v0.10.4) · Smoother felt marker
 
 [Compare the same strokes in both Kindle builds under ARM emulation](docs/images/felt.png)
 

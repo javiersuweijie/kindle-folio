@@ -1,4 +1,3 @@
-Felt marker fills stay even at the start of a return stroke.
-Small pen movements leave smoother edges.
-Cross a stroke or draw over it again to build a darker shade.
-Existing felt strokes and Obsidian previews get the fix too.
+Folio now runs on Windows x64. Download the EXE and open it to start writing.
+Use a pen or mouse, import linked PDFs and sync with your Kindle or Mac.
+Windows can verify, install and roll back editor updates from GitHub Releases.

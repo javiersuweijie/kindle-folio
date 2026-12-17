@@ -1,6 +1,6 @@
 # Build and install Folio
 
-Back up your [data folder](#data-and-backups) before updating. From [GitHub Releases](https://github.com/javiersuweijie/kindle-folio/releases), extract `Folio-Kindle-Scribe.zip` and copy `documents/Folio 2.sh` into the Kindle’s `documents/` folder, or extract `Folio-Mac-M1.zip` and move the entire app into Applications. Keep an existing `updates/trust.json` in place. See [signed updates and recovery](../updates-worker/README.md) for in-app updates.
+Back up your [data folder](#data-and-backups) before updating. From [GitHub Releases](https://github.com/javiersuweijie/kindle-folio/releases), extract `Folio-Kindle-Scribe.zip` and copy `documents/Folio 2.sh` into the Kindle’s `documents/` folder, or extract `Folio-Mac-M1.zip` and move the entire app into Applications. On Windows, download and run `Folio-Windows-x64.exe`. Keep an existing `updates/trust.json` in place. See [signed updates and recovery](../updates-worker/README.md) for in-app updates.
 
 For source builds, run commands from the repository root with a current stable Rust toolchain installed through rustup.
 
@@ -50,18 +50,40 @@ open build/Mac/Folio.app
 
 The app is signed locally. Copy the whole bundle to Applications to keep it. Choose **File → Import PDF…** or press **⌘O** to open a PDF.
 
+## Windows
+
+Use Windows 11 or a current Windows 10 build on an Intel or AMD x64 PC. Save **Folio-Windows-x64.exe** in a permanent folder outside your vault, open it, and pin that file to Start if desired. The app has no installer. A Windows publisher certificate is separate from the Folio update key. SmartScreen may show an unknown publisher. Check the file against the release’s `SHA256.txt` with `Get-FileHash .\Folio-Windows-x64.exe` in PowerShell.
+
+- **Write** with a Windows Ink pen or the left mouse button. The eraser end works on pens that report it. Drag with touch or the right button to navigate. Hold Ctrl while scrolling to zoom. Use Ctrl+0 to reset the view.
+- **Create** with Ctrl+N, import a PDF with Ctrl+O, paste text with Ctrl+V, undo with Ctrl+Z and redo with Ctrl+Y.
+- **Sync** with Ctrl+S after configuring your existing WebDAV vault in **Sync & services**. Open the `notes` subfolder of the Folio folder in Obsidian.
+- **Update** from **File → Software updates**. Choose **Check for updates**, download, close Folio, then open the original EXE again. The new editor runs from a verified slot. A clean exit confirms it. Keep launching the original EXE. Use **Restore previous editor** for rollback. If startup fails, close Folio, place an empty file named `force-rollback` in `%LOCALAPPDATA%\Folio` and reopen.
+- **Uninstall** by quitting Folio and deleting the downloaded EXE and any shortcuts. Back up your data folder before removing local data or downloaded editors. Removing the EXE leaves the local library and cloud vault intact.
+
+### Build and test on Windows
+
+Install Rust via rustup, Visual Studio 2022 C++ Build Tools with the Windows SDK and Node.js 24. Use PowerShell in the repository root. To enable signed updates in a source build, set `FOLIO_UPDATE_PUBLIC_KEY` to the publisher’s base64 Ed25519 public key before building or supply the public `updates/trust.json` in the data folder.
+
+```powershell
+rustup target add x86_64-pc-windows-msvc
+./windows/build.ps1 -Test
+```
+
+The output is `build/Folio-Windows-x64.exe`. Tests use temporary libraries, a local release fixture and a test signing key.
+
 ## Data and backups
 
 | Device | Data folder |
 | --- | --- |
 | Kindle | `folio/` at the root of USB storage |
+| Windows | `%LOCALAPPDATA%\Folio\` via **File → Open Folio folder** |
 | Mac | `~/Library/Application Support/Folio/` via **File → Show Folio Folder** |
 
 Quit Folio and copy the entire folder, including hidden files, before upgrading or resetting. It contains editable notebooks, PDF originals, Trash and sync state. The `notes/` subfolder is the Obsidian vault. Store backups securely because `folio.json` can contain plain-text credentials.
 
 ## Local tests
 
-Install Python 3 and Pillow. The host build runs the editor without a GUI. These checks use temporary libraries and a mock vision endpoint.
+Install Python 3 and Pillow. On Linux and macOS the host build runs the editor without a GUI. These checks use temporary libraries and a mock vision endpoint.
 
 ```sh
 cargo build --locked --release

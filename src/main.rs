@@ -1,3 +1,4 @@
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -19,6 +20,7 @@ mod markdown;
 mod mdedit;
 mod model;
 mod paint;
+#[cfg_attr(windows, path = "windows.rs")]
 mod panel;
 mod pdf;
 mod pdfsync;
@@ -46,7 +48,16 @@ fn stamp() -> u64 {
 fn root() -> PathBuf {
     std::env::var_os("FOLIO_ROOT")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("Folio-data"))
+        .unwrap_or_else(|| {
+            #[cfg(windows)]
+            {
+                panel::data_dir()
+            }
+            #[cfg(not(windows))]
+            {
+                PathBuf::from("Folio-data")
+            }
+        })
 }
 pub fn notes() -> PathBuf {
     root().join("notes")
@@ -68,6 +79,11 @@ pub(crate) fn file_lock(name: &str) -> R<fs::File> {
 }
 // On the Scribe, reserve room for the OS and local saves during imports and sync.
 // This check intentionally covers remote conflict and history copies as well.
+#[cfg(windows)]
+fn reserve_storage(size: u64) -> R<()> {
+    check_storage(panel::free_space(&root())?, size)
+}
+#[cfg(unix)]
 fn reserve_storage(size: u64) -> R<()> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(root().as_os_str().as_bytes())?;
@@ -99,12 +115,10 @@ fn put(p: &Path, b: &[u8]) -> R<()> {
     fs::create_dir_all(p.parent().ok_or("No parent")?)?;
     let tmp = p.with_file_name(format!(".folio-{}.tmp", unique()));
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)?;
+    let mut options = fs::OpenOptions::new();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.write(true).create_new(true).open(&tmp)?;
     let result = (|| -> std::io::Result<()> {
         file.write_all(b)?;
         if p.starts_with(root().join("updates"))
@@ -157,7 +171,12 @@ pub fn walk(dir: &Path, base: &Path, files: &mut Vec<String>, level: u32) {
                 walk(&p, base, files, level + 1)
             } else if ty.is_file() && dav::allowed(&p) {
                 if let Ok(s) = p.strip_prefix(base) {
-                    files.push(s.to_string_lossy().into_owned())
+                    // WebDAV and the vault index always use slash-delimited keys.
+                    let path = s.to_string_lossy();
+                    #[cfg(windows)]
+                    files.push(path.replace('\\', "/"));
+                    #[cfg(not(windows))]
+                    files.push(path.into_owned())
                 }
             }
         }
@@ -381,10 +400,20 @@ mod supervisor;
 fn main() {
     if let Err(e) = run() {
         eprintln!("Folio: {e}");
+        #[cfg(windows)]
+        if std::env::args_os().len() == 1 {
+            panel::alert(&e.to_string());
+        }
         std::process::exit(1)
     }
 }
 fn run() -> R<()> {
+    #[cfg(windows)]
+    if std::env::var_os("FOLIO_ROOT").is_none()
+        && std::env::var_os("LOCALAPPDATA").is_none_or(|p| p.is_empty())
+    {
+        return Err("No local application data folder is available.".into());
+    }
     let args: Vec<String> = std::env::args().collect();
     #[cfg(feature = "kindle")]
     match args.get(1).map(String::as_str) {
@@ -424,13 +453,20 @@ fn run() -> R<()> {
     if args.get(1).is_some_and(|a| a == "--update") {
         return updates::job(&args[2..]);
     }
+    #[cfg(windows)]
+    return panel::run(&args);
+    #[cfg(not(windows))]
+    run_panel(&args)
+}
+#[cfg(not(windows))]
+fn run_panel(_args: &[String]) -> R<()> {
     #[cfg(not(feature = "kindle"))]
-    if args.len() == 1 && std::env::var_os("FOLIO_PANEL").is_some() {
+    if _args.len() == 1 && std::env::var_os("FOLIO_PANEL").is_some() {
         updates::desktop()?
     }
     panel::init()?;
     #[cfg(feature = "kindle")]
-    if args.get(1).is_some_and(|a| a == "--device") {
+    if _args.get(1).is_some_and(|a| a == "--device") {
         return device::run();
     }
     let mut app = App::new()?;
@@ -461,6 +497,17 @@ fn run() -> R<()> {
     result
 }
 impl App {
+    fn paste_text(&mut self, value: &str) -> R<()> {
+        if self.menu == "edit" && self.drag.is_none() && value.len() <= 256000 {
+            if self.entry.mode == "md" {
+                self.md_paste(value)?
+            } else {
+                self.entry.insert(value);
+            }
+            self.dirty = true;
+        }
+        Ok(())
+    }
     pub fn input(&mut self, s: &str) -> R<()> {
         let mut p = s.split_whitespace();
         let op = p.next().unwrap_or("");
@@ -488,12 +535,7 @@ impl App {
                         .map(|i| u8::from_str_radix(&hex[i..i + 2], 16))
                         .collect::<Result<Vec<u8>, _>>()?;
                     let value = String::from_utf8(bytes)?;
-                    if self.entry.mode == "md" {
-                        self.md_paste(&value)?
-                    } else {
-                        self.entry.insert(&value);
-                    }
-                    self.dirty = true;
+                    self.paste_text(&value)?;
                 }
             }
             "quit" => self.quit = true,

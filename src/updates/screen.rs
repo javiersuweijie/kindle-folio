@@ -147,7 +147,9 @@ fn connected() -> bool {
                 && fields.next() == Some("00000000")
         })
     });
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    return panel::connected();
+    #[cfg(all(unix, not(target_os = "linux")))]
     {
         // Inspect existing interfaces. Never turn a network interface on.
         let mut first = std::ptr::null_mut();
@@ -266,6 +268,8 @@ impl App {
                 "Folio {VERSION}   ·   {}",
                 if cfg!(feature = "kindle") {
                     "Kindle Scribe"
+                } else if cfg!(windows) {
+                    "Windows x64"
                 } else {
                     "Desktop"
                 }

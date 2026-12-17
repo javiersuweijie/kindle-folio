@@ -147,8 +147,33 @@ jobs:
           path: |
             build/macos
             build/Folio-Mac.zip
+  windows:
+    needs: release_config
+    if: ${{ !cancelled() && needs.release_config.result != 'failure' }}
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Build and test Windows x64
+        env:
+          FOLIO_UPDATE_PUBLIC_KEY: ${{ needs.release_config.outputs.public_key || fromJSON(vars.FOLIO_TRUST_JSON || '{}').publicKey }}
+        shell: pwsh
+        run: |
+          rustup toolchain install "$env:FOLIO_RUST" --profile minimal --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustup default "$env:FOLIO_RUST"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./windows/build.ps1 -Test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: build/Folio-Windows-x64.exe
+          if-no-files-found: error
   publish:
-    needs: [release_config, kindle, mac]
+    needs: [release_config, kindle, mac, windows]
     if: needs.release_config.result == 'success'
     env:
       RELEASE_TAG: ${{ needs.release_config.outputs.tag }}
@@ -166,12 +191,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: builds
-      - name: Sign both engines
+      - name: Sign all three editors
         env:
           FOLIO_SIGNING_KEY: ${{ secrets.FOLIO_SIGNING_KEY }}
         run: |
           node updates-worker/scripts/release.mjs pack "${RELEASE_TAG#v}" \
-            builds/kindle/kindle builds/mac/macos updates-worker/changes.txt release-out
+            builds/kindle/kindle builds/mac/macos updates-worker/changes.txt release-out builds/windows/Folio-Windows-x64.exe
       - name: Verify signing identity, version and prepare release assets
         env:
           FOLIO_TRUST_JSON: ${{ vars.FOLIO_TRUST_JSON || secrets.FOLIO_TRUST_JSON }}
@@ -180,6 +205,7 @@ jobs:
           set -euo pipefail
           gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' \
             | node updates-worker/scripts/github.mjs
+          test -s dist/Folio-Windows-x64.exe
           (cd dist && sha256sum --check SHA256.txt)
       - name: Publish complete GitHub release
         env:

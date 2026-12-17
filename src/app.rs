@@ -1469,6 +1469,8 @@ impl App {
                 }
             }
             "browse" => {
+                #[cfg(windows)]
+                panel::browse(&self.url)?;
                 #[cfg(target_os = "macos")]
                 if !Command::new("/usr/bin/open")
                     .arg(&self.url)
@@ -1798,7 +1800,10 @@ fn today() -> String {
     unsafe {
         let mut tm: libc::tm = std::mem::zeroed();
         let time = libc::time(std::ptr::null_mut());
+        #[cfg(unix)]
         libc::localtime_r(&time, &mut tm);
+        #[cfg(windows)]
+        libc::localtime_s(&mut tm, &time);
         format!(
             "{}-{:02}-{:02}",
             tm.tm_year + 1900,

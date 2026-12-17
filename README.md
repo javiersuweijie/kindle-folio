@@ -1,6 +1,6 @@
 # Folio
 
-A handwriting notebook for the **first-generation Kindle Scribe** and **Apple Silicon Macs**. Write on a blank page or a PDF, then open your notes in Obsidian. Drawing, reading and editing work offline.
+A handwriting notebook for the **first-generation Kindle Scribe**, **Apple Silicon Macs** and **Windows x64**. Write on a blank page or a PDF, then open your notes in Obsidian. Drawing, reading and editing work offline.
 
 | Handwriting & lasso | PDF annotations | Markdown reader |
 |:---:|:---:|:---:|
@@ -12,10 +12,11 @@ A handwriting notebook for the **first-generation Kindle Scribe** and **Apple Si
 
 [Download Folio from GitHub Releases](https://github.com/javiersuweijie/kindle-folio/releases) · [What changed](CHANGELOG.md)
 
-Choose `Folio-Kindle-Scribe.zip` or `Folio-Mac-M1.zip`.
+Choose `Folio-Kindle-Scribe.zip`, `Folio-Mac-M1.zip` or `Folio-Windows-x64.exe`.
 
 - **Kindle Scribe** · [Build, install and recover](docs/INSTALL.md#kindle-scribe). The experimental Kindle build requires a device already able to run Library scriptlets. A stock Kindle cannot launch it.
 - **Mac** · [Build the app](docs/INSTALL.md#mac) on an M1 or newer Mac running macOS 13 or later.
+- **Windows** · [Install or build](docs/INSTALL.md#windows) on 64-bit Intel or AMD Windows 10 or 11. Open the EXE directly.
 - **Sync** · [Set up the optional WebDAV Worker](worker/README.md) to exchange notebooks, Markdown and PDFs through your own private Cloudflare R2 bucket.
 - **MCP server** · [Connect an MCP client to your synced library](mcp-worker/README.md) through a separate Cloudflare Worker at `/mcp`. OAuth grants read access by default. Editing notes and uploading PDFs require both enabling writes on the Worker and approving them during sign-in.
 - **Updates** · [Set up signed editor updates and rollback](updates-worker/README.md) through GitHub Releases. [Migrate an older update Worker](updates-worker/README.md#migrate-existing-worker-users) with one manual upload.
@@ -34,7 +35,7 @@ Select **T** and tap the page to type, or drag the pen to set a width. Tap exist
 
 1. **Move some handwriting.** Open *The creative loop*, choose the lasso beside the arrow and draw around a few words. Drag the selection, delete it or choose **Transcribe**. Review and edit the draft before replacing the ink.
 2. **Annotate a planner.** Import the [sample PDF](tests/Folio-One-Week.pdf). Tap a linked tab, highlight a line or write on the page. Zoom in to pan. **Reset** returns the page to its original position and scale.
-3. **Open the vault.** On Mac, choose **File → Show Folio Folder** and open its `notes/` folder as a vault in Obsidian. Markdown indexes embed SVG or PNG previews without a plugin. Use **Open notebook** in Folio to edit the original strokes.
+3. **Open the vault.** Choose **File → Show Folio Folder** on Mac or **File → Open Folio folder** on Windows. Open the `notes/` folder as a vault in Obsidian. Markdown indexes embed SVG or PNG previews without a plugin. Use **Open notebook** in Folio to edit the original strokes.
 4. **Recover a note.** Long-press a notebook to move it to Trash. Open **Sidebar → Trash** to restore it within 30 days. With sync enabled, both actions carry over to linked devices.
 
 ### Optional handwriting recognition
@@ -45,6 +46,6 @@ Open [Setup.html](Setup.html) locally and configure an image-capable model with 
 
 ## Development
 
-Folio shares a Rust editor between an evdev/FBInk driver on Kindle and an AppKit host on macOS. See [build instructions and local tests](docs/INSTALL.md#local-tests).
+Folio shares a Rust editor across an evdev/FBInk driver on Kindle, an AppKit host on macOS and a Win32 host with Windows Ink input on Windows. See [build instructions and local tests](docs/INSTALL.md#local-tests).
 
 [GPL-3.0-or-later](LICENSE) · [Third-party notices](NOTICE.md)

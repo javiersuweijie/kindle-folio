@@ -3,6 +3,7 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 mod github;
 mod screen;
@@ -13,9 +14,12 @@ pub const ENGINE: &str = concat!("folio-engine/", env!("CARGO_PKG_VERSION"), "/s
 const LIMIT: u64 = 48 * 1024 * 1024;
 const PLATFORM: &str = if cfg!(feature = "kindle") {
     "kindle"
+} else if cfg!(windows) {
+    "windows-x64"
 } else {
     "macos"
 };
+const SLOT_EXE: &str = if cfg!(windows) { "folio.exe" } else { "folio" };
 fn dir() -> PathBuf {
     root().join("updates")
 }
@@ -43,6 +47,7 @@ fn read<T: serde::de::DeserializeOwned>(file: &Path) -> R<T> {
 }
 fn save(file: &Path, data: &impl Serialize) -> R<()> {
     put(file, &serde_json::to_vec(data)?)?;
+    #[cfg(unix)]
     fs::File::open(file.parent().ok_or("Missing update folder")?)?.sync_all()?;
     Ok(())
 }
@@ -84,8 +89,10 @@ fn trust() -> R<Trust> {
         }
     };
     let url = url::Url::parse(&t.origin)?;
-    let local = cfg!(all(target_os = "linux", not(feature = "kindle")))
-        && url.scheme() == "http"
+    let local = cfg!(any(
+        all(windows, test),
+        all(target_os = "linux", not(feature = "kindle"))
+    )) && url.scheme() == "http"
         && url.host_str() == Some("127.0.0.1");
     if !(local || url.scheme() == "https")
         || url.origin().ascii_serialization() != t.origin
@@ -247,6 +254,25 @@ impl Prefs {
 fn manifest(slot: &str) -> R<Release> {
     read::<Envelope>(&slot_path(slot).join("release.json"))?.verify(&trust()?)
 }
+// Verify the signed file is an AMD64 PE32+ application before launch.
+fn windows_x64(file: &Path) -> R<bool> {
+    use std::io::{Seek, SeekFrom};
+    let mut f = fs::File::open(file)?;
+    let mut dos = [0u8; 64];
+    f.read_exact(&mut dos)?;
+    if &dos[..2] != b"MZ" {
+        return Ok(false);
+    }
+    let offset = u32::from_le_bytes(dos[60..64].try_into()?) as u64;
+    f.seek(SeekFrom::Start(offset))?;
+    let mut pe = [0u8; 26];
+    f.read_exact(&mut pe)?;
+    Ok(offset >= 64
+        && &pe[..6] == b"PE\0\0\x64\x86"
+        && pe[22] & 2 != 0
+        && pe[23] & 0x20 == 0
+        && pe[24..26] == [11, 2])
+}
 fn verify_binary(file: &Path, r: &Release) -> R<()> {
     let meta = fs::symlink_metadata(file)?;
     if !meta.is_file() || meta.len() != r.size || pdfsync::digest(file)? != r.sha256 {
@@ -256,6 +282,8 @@ fn verify_binary(file: &Path, r: &Release) -> R<()> {
     fs::File::open(file)?.read_exact(&mut h)?;
     let good = if cfg!(feature = "kindle") {
         &h[..6] == b"\x7fELF\x01\x01" && h[18..] == [40, 0]
+    } else if cfg!(windows) {
+        windows_x64(file)?
     } else if cfg!(target_os = "macos") {
         h[..8] == [207, 250, 237, 254, 12, 0, 0, 1]
     } else {
@@ -274,7 +302,7 @@ fn verified(slot: &str) -> R<Option<PathBuf>> {
     if !fs::symlink_metadata(&folder)?.is_dir() {
         return Err("Invalid slot".into());
     }
-    let file = folder.join("folio");
+    let file = folder.join(SLOT_EXE);
     verify_binary(&file, &manifest(slot)?)?;
     Ok(Some(file))
 }
@@ -408,9 +436,11 @@ pub fn complete(ok: bool, ran: &Path) {
         let mut s = State::load()?;
         if let Some(slot) = s.trial.take() {
             let selected = if slot.is_empty() {
-                !ran.ends_with("slot-a/folio") && !ran.ends_with("slot-b/folio")
+                !["a", "b"]
+                    .iter()
+                    .any(|id| ran == slot_path(id).join(SLOT_EXE))
             } else {
-                ran == slot_path(&slot).join("folio")
+                ran == slot_path(&slot).join(SLOT_EXE)
             };
             if ok && selected {
                 s.previous = Some(std::mem::replace(&mut s.active, slot));
@@ -491,11 +521,10 @@ fn stage(p: &Prefs, expected: &str) -> R<String> {
         {
             return Err("Wrong download size".into());
         }
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .mode(0o755)
-            .create_new(true)
-            .open(&tmp)?;
+        let mut options = fs::OpenOptions::new();
+        #[cfg(unix)]
+        options.mode(0o755);
+        let mut file = options.write(true).create_new(true).open(&tmp)?;
         let mut source = res.into_reader().take(r.size + 1);
         if std::io::copy(&mut source, &mut file)? != r.size {
             return Err("Download interrupted".into());
@@ -509,7 +538,7 @@ fn stage(p: &Prefs, expected: &str) -> R<String> {
             s.previous = None;
             s.store()?
         }
-        fs::rename(&tmp, dest.join("folio"))?;
+        fs::rename(&tmp, dest.join(SLOT_EXE))?;
         save(&dest.join("release.json"), &env)?;
         verified(next)?;
         s.highest = s.highest.max(r.build);
@@ -545,7 +574,7 @@ pub fn job(args: &[String]) -> R<()> {
     p.store()?;
     result.map(|_| ())
 }
-#[cfg(not(feature = "kindle"))]
+#[cfg(all(unix, not(feature = "kindle")))]
 pub fn desktop() -> R<()> {
     use std::os::unix::process::CommandExt;
     if let Some(file) = select() {
@@ -635,3 +664,6 @@ mod tests {
         assert!(check_storage(84 * 1024 * 1024, 20 * 1024 * 1024).is_ok());
     }
 }
+
+#[cfg(all(windows, test))]
+mod windows_test;
