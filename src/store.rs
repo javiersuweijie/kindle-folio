@@ -17,7 +17,12 @@ pub fn slug(t: &str) -> String {
             }
         })
         .collect();
-    s.trim_matches([' ', '.']).to_string()
+    let name = s.trim_matches([' ', '.']);
+    #[cfg(windows)]
+    if dav::reserved(name) {
+        return format!("_{name}");
+    }
+    name.to_string()
 }
 // On the Scribe a highlighter darkens paper without covering darker ink.
 // Paint the translucent washes first, then the pens. Preserve the same order

@@ -1,5 +1,8 @@
 // Win32 owns the message loop. The same Rust editor as Kindle and Mac owns
 // the document, layout, pixels, pressure dynamics and hit testing.
+#[cfg(not(target_arch = "x86_64"))]
+compile_error!("Windows releases require the x86_64 target.");
+
 use super::*;
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
@@ -82,7 +85,7 @@ fn event(app: &mut App, e: &Event) -> R<()> {
             let s =
                 String::from_utf16(unsafe { std::slice::from_raw_parts(e.text, e.len as usize) })?;
             if e.kind == 5 {
-                app.paste_text(&s)?;
+                app.paste_text(&s.replace("\r\n", "\n"))?;
             } else if !app.writing() {
                 app.input(&format!("import {s}"))?;
             }
@@ -175,4 +178,14 @@ pub fn run(args: &[String]) -> R<()> {
     let result = session(smoke);
     updates::complete(result.is_ok(), &std::env::current_exe()?);
     result
+}
+
+#[test]
+fn windows_paths_keep_vault_names_portable() {
+    for name in ["CON", "nul.md", "Com1.txt", "LPT².pdf"] {
+        assert!(!dav::safe(name));
+        assert!(dav::safe(&store::slug(name)));
+    }
+    assert!(dav::safe("工作笔记.md"));
+    assert!(dav::safe("Computer.md"));
 }

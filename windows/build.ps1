@@ -1,5 +1,7 @@
 param([switch]$Test)
 $ErrorActionPreference = 'Stop'
+$previousPath = $env:Path
+$previousFlags = $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
     $target = 'x86_64-pc-windows-msvc'
@@ -10,6 +12,8 @@ try {
         if (!$sdk) { throw 'Install the Windows SDK with Visual Studio C++ Build Tools.' }
         $env:Path = "$($sdk.DirectoryName);$env:Path"
     }
+    # A clean Windows machine should not need a Visual C++ redistributable.
+    $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = "$previousFlags -C target-feature=+crt-static"
     cargo build --release --locked --target $target
     if ($LASTEXITCODE) { throw 'Windows build failed' }
     New-Item -ItemType Directory -Force build | Out-Null
@@ -21,5 +25,7 @@ try {
         if ($LASTEXITCODE) { throw 'Windows application tests failed' }
     }
 } finally {
+    $env:Path = $previousPath
+    $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = $previousFlags
     Pop-Location
 }

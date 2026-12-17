@@ -16,6 +16,9 @@ concurrency:
 
 env:
   FOLIO_RUST: "1.97.1"
+  # The public Ed25519 verification key shipped in 0.10.4. Manual test builds
+  # have no access to the protected release environment or the signing key.
+  TEST_PUBLIC_KEY: ${{ github.repository == 'javiersuweijie/kindle-folio' && github.event_name == 'workflow_dispatch' && !inputs.retry_tag && 'as5g4FVPOzZLkjjH0RT3JWMjXWwjVJ2a8gaKZdnnXj0=' || '' }}
 
 jobs:
   release_config:
@@ -110,7 +113,7 @@ jobs:
           (cd updates-worker && npm ci && npm test && npm run check)
       - name: Package and simulate Kindle
         env:
-          FOLIO_UPDATE_PUBLIC_KEY: ${{ needs.release_config.outputs.public_key || fromJSON(vars.FOLIO_TRUST_JSON || '{}').publicKey }}
+          FOLIO_UPDATE_PUBLIC_KEY: ${{ needs.release_config.outputs.public_key || fromJSON(vars.FOLIO_TRUST_JSON || '{}').publicKey || env.TEST_PUBLIC_KEY }}
         run: |
           cargo zigbuild --locked --release --target armv7-unknown-linux-musleabihf --features kindle
           mkdir -p build
@@ -134,7 +137,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build and verify the Apple Silicon bundle
         env:
-          FOLIO_UPDATE_PUBLIC_KEY: ${{ needs.release_config.outputs.public_key || fromJSON(vars.FOLIO_TRUST_JSON || '{}').publicKey }}
+          FOLIO_UPDATE_PUBLIC_KEY: ${{ needs.release_config.outputs.public_key || fromJSON(vars.FOLIO_TRUST_JSON || '{}').publicKey || env.TEST_PUBLIC_KEY }}
         run: |
           rustup toolchain install "$FOLIO_RUST" --profile minimal --target aarch64-apple-darwin
           rustup default "$FOLIO_RUST"
@@ -159,7 +162,7 @@ jobs:
           node-version: 24
       - name: Build and test Windows x64
         env:
-          FOLIO_UPDATE_PUBLIC_KEY: ${{ needs.release_config.outputs.public_key || fromJSON(vars.FOLIO_TRUST_JSON || '{}').publicKey }}
+          FOLIO_UPDATE_PUBLIC_KEY: ${{ needs.release_config.outputs.public_key || fromJSON(vars.FOLIO_TRUST_JSON || '{}').publicKey || env.TEST_PUBLIC_KEY }}
         shell: pwsh
         run: |
           rustup toolchain install "$env:FOLIO_RUST" --profile minimal --target x86_64-pc-windows-msvc

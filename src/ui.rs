@@ -949,7 +949,12 @@ impl App {
             }
         }
         if self.menu == "files" && !choosing {
-            g.text("Mac    File / Import PDF…", 24., 876., 16., FONT, 75);
+            let import = if cfg!(windows) {
+                "Windows    File / Import PDF…    Ctrl+O"
+            } else {
+                "Mac    File / Import PDF…"
+            };
+            g.text(import, 24., 876., 16., FONT, 75);
             g.text(
                 "Scribe    Copy a PDF to folio/import",
                 24.,

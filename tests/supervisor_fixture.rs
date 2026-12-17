@@ -1,3 +1,4 @@
+#![cfg(target_os = "linux")]
 // Compile only for the Linux mock Kindle. All operating paths are local,
 // and process signals can reach only the fixture executables in ./bin.
 #[path = "../kindle/supervisor.rs"]

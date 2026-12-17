@@ -1,7 +1,33 @@
 //! Conservative two-way WebDAV. Never issue DELETE, never PUT over an unverified revision.
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
+// A DOS device name stays reserved even with an extension, e.g. NUL.md.
+#[cfg(windows)]
+pub(super) fn reserved(s: &str) -> bool {
+    let base = s
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    matches!(
+        base.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || base
+        .strip_prefix("COM")
+        .or_else(|| base.strip_prefix("LPT"))
+        .is_some_and(|n| {
+            matches!(
+                n,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+}
 pub(super) fn safe(s: &str) -> bool {
+    #[cfg(windows)]
+    if reserved(s) {
+        return false;
+    }
     !s.is_empty()
         && !s.starts_with('.')
         && !s.ends_with([' ', '.'])
