@@ -2,6 +2,11 @@
 
 [Download the latest release](https://github.com/javiersuweijie/kindle-folio/releases/latest) · [Installation and recovery](docs/INSTALL.md)
 
+## 0.12.3 · Smoother lasso moves
+
+- **Drag with the pen or a finger** — The Scribe shows a live black-and-white preview, then restores grayscale when you lift. If the display falls behind, Folio shows the latest position as soon as it can.
+- **Busy notebooks and PDFs** — Folio prepares the selected ink separately from the page. You can move it without redrawing every stroke or the PDF at every step. Lift to place it precisely. One Undo restores the original strokes.
+
 ## 0.12.2 · Sync on launch and wake
 
 - **Open Folio or wake your device** — With sync enabled, Folio checks for changes as soon as your page is ready. On Kindle this happens when Folio returns to the screen. The usual five-minute schedule continues while the app is open.

@@ -26,7 +26,7 @@ fn card(g: &mut Board, r: Area, radius: f32) {
     g.round(r, radius, BG, 0.);
     g.round(r, radius, 69, 1.)
 }
-fn outline(g: &mut Board, r: Area) {
+pub(super) fn outline(g: &mut Board, r: Area) {
     let r = r.grow(9.);
     for sign in [0., 1.] {
         let x = r.x + sign * r.w;
@@ -109,28 +109,6 @@ impl App {
         g.text("Delete", x + 199., y + 33., 17., BOLD, BLACK);
         g.hit(a(x + 158., y, 109., 54.), "inkDelete");
         g.button("x", x + 294., y + 27., 21., BLACK, "deselect");
-    }
-    pub fn preview_group(&mut self, dx: f32, dy: f32, prev: (f32, f32)) {
-        let Some(group) = self.lasso.pick.as_ref() else {
-            return;
-        };
-        let book = &self.books[self.idx];
-        let v = self.view;
-        self.board.paper(book, self.pdf.as_ref(), v);
-        group.preview(&mut self.board, book.items(), v, dx, dy);
-        if !book.is_pdf() {
-            self.board.mat(v, SHEET)
-        }
-        let r = v.rect(group.bounds);
-        let next = a(r.x + dx, r.y + dy, r.w, r.h);
-        outline(&mut self.board, next);
-        self.chrome();
-        let old = a(r.x + prev.0, r.y + prev.1, r.w, r.h);
-        let mut dirty = union(old, next).grow(17.);
-        if let Some(panel) = self.lasso.panel(v) {
-            dirty = union(dirty, panel.grow(5.));
-        }
-        self.board.publish_region(dirty, 3);
     }
     pub fn draw_spinner(&mut self, partial: bool) {
         let g = &mut self.board;

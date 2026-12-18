@@ -566,6 +566,7 @@ impl App {
                 }
                 self.import(Path::new(s.trim_start_matches("import ")))?
             }
+            "shot" if self.lasso.preview.is_some() => self.board.preview_png(&s[5..])?,
             "shot" => self.board.pix.save_png(&s[5..])?,
             "state" => println!(
                 "{}",

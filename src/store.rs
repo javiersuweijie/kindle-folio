@@ -478,6 +478,7 @@ impl App {
             return;
         }
         if !self.dirty {
+            self.warm_lasso();
             self.warm_pdf();
         }
         if let Err(err) = self.poll_ink() {

@@ -596,7 +596,6 @@ impl App {
             .map(|p| p.1.clone());
         let (u, w) = self.view.from(x, y);
         let tool = if cmd.is_none() && !rubber && self.lasso.contains(self.view, x, y) {
-            self.lasso.last_move = (0., 0.);
             lasso::MOVE
         } else if rubber {
             4
@@ -1117,7 +1116,19 @@ impl App {
         }
         Ok(())
     }
+    pub fn moving_lasso(&self) -> Option<(f32, f32)> {
+        let d = self
+            .drag
+            .as_ref()
+            .filter(|d| d.tool == lasso::MOVE && d.moved)?;
+        Some(self.group_delta(d.prev.0 - d.start.0, d.prev.1 - d.start.1))
+    }
     pub fn repaint(&mut self) {
+        // A stationary repaint always supersedes the cached backdrop.
+        let movement = self.moving_lasso();
+        if movement.is_none() {
+            self.lasso.preview = None;
+        }
         if self.reset_job.is_some() {
             self.board.clear(BG);
             self.board
@@ -1145,16 +1156,8 @@ impl App {
             self.dirty = false;
             return;
         }
-        if let Some(d) = self
-            .drag
-            .as_ref()
-            .filter(|d| d.tool == lasso::MOVE && d.moved)
-        {
-            let dx = d.prev.0 - d.start.0;
-            let dy = d.prev.1 - d.start.1;
-            let (dx, dy) = self.group_delta(dx, dy);
-            self.preview_group(dx, dy, self.lasso.last_move);
-            self.lasso.last_move = (dx, dy);
+        if let Some((dx, dy)) = movement {
+            self.preview_group(dx, dy);
             self.dirty = false;
             return;
         }

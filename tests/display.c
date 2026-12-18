@@ -324,6 +324,43 @@ int main(void){
     service_display();assert(repairs==before+1 && mem[8*W+3]==252);
     clean_at=1;service_display();
     assert(!memcmp(canvas,mem,sizeof canvas));
+    // The old toolbar path deferred every lasso frame until lift. A move
+    // must be visible before lift and restore its trail in grayscale on lift.
+    ready();
+    busy=true;
+    unsigned start_drag = marker;
+    next_preview=0;
+    src[0].sent=1;
+    canvas[720*W+97]=21;
+    folio_display(canvas,80,700,80,42,4);
+    assert(marker==start_drag+1 && !stylus && cfg.wfm_mode==WFM_DU);
+    assert(mem[720*W+97]==0 && !empty(settle) && empty(buttons));
+    next_preview=ms()+500;
+    canvas[720*W+97]=252;
+    canvas[720*W+123]=21;
+    folio_display(canvas,80,700,80,42,4);
+    canvas[720*W+123]=252;
+    canvas[720*W+133]=21;
+    folio_display(canvas,80,700,80,42,4);
+    assert(marker==start_drag+1 && !empty(pending));
+    next_preview=0; service_display();
+    assert(marker==start_drag+2 && region.x0<=97 && region.x1>133);
+    assert(mem[720*W+97]==255 && mem[720*W+123]==255 && mem[720*W+133]==0);
+    // Queue an unsubmitted last motion, then cancel back to the original.
+    next_preview=0;
+    canvas[720*W+133]=252;
+    canvas[720*W+199]=21;
+    folio_display(canvas,100,700,125,42,4);
+    canvas[720*W+199]=252;
+    assert(marker==start_drag+2 && drag_pending && !empty(pending));
+    busy=false;
+    ready();
+    src[0].sent=0;
+    folio_display(canvas,0,0,W,H,0);
+    assert(marker==start_drag+3 && !stylus && cfg.wfm_mode==WFM_GL16 && !cfg.is_flashing);
+    assert(region.x0<=97 && region.x1>199 && region.y1-region.y0<=8);
+    assert(empty(pending) && empty(settle) && !memcmp(canvas,mem,sizeof canvas));
+    puts("PASS lasso DU before lift, coalesced frames, final grayscale cleanup");
     unsigned old=flashes;
     folio_request_refresh();
     folio_display(canvas,0,0,W,H,0);

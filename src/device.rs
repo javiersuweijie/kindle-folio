@@ -7,7 +7,7 @@ extern "C" {
     fn folio_finish();
     fn folio_reset_pen() -> i32;
     fn folio_display(data: *const u8, x: i32, y: i32, w: i32, h: i32, fast: i32);
-    fn folio_input(out: *mut i32, wait: i32) -> i32;
+    fn folio_input(out: *mut i32, max_wait_ms: i32) -> i32;
 }
 pub fn request_refresh() {
     unsafe { folio_request_refresh() }
@@ -54,6 +54,7 @@ pub fn run() -> R<()> {
     let mut beat = Instant::now();
     let mut last = Instant::now();
     let mut first = true;
+    let mut next_drag = Instant::now();
     let mut counter = 0u64;
     let mut typed = 0u64;
     let mut total_us = 0u64;
@@ -66,7 +67,18 @@ pub fn run() -> R<()> {
             break;
         }
         app.tick();
-        if app.dirty {
+        // Coalesce only drag previews. Keep draining input so pen-up and
+        // cancellation are immediate and always use the latest coordinates.
+        let moving = app.dirty && app.moving_lasso().is_some();
+        let remaining = if moving {
+            next_drag.saturating_duration_since(Instant::now())
+        } else {
+            Duration::ZERO
+        };
+        let mut wait_ms = 35;
+        if !remaining.is_zero() {
+            wait_ms = remaining.as_micros().div_ceil(1000) as i32;
+        } else if app.dirty {
             // A long PDF layout or background job can span a power event.
             if unsafe { folio_yielding() } != 0 {
                 sleeping = true;
@@ -75,6 +87,11 @@ pub fn run() -> R<()> {
             let typing = app.menu == "edit" && app.entry.frame.is_some();
             let start = Instant::now();
             app.repaint();
+            next_drag = if moving {
+                start + Duration::from_millis(25)
+            } else {
+                start
+            };
             if typing {
                 let us = start.elapsed().as_micros() as u64;
                 typed += 1;
@@ -104,7 +121,7 @@ pub fn run() -> R<()> {
         let mut began = None;
         for n in 0..48 {
             let mut out = [0; 6];
-            let event = unsafe { folio_input(out.as_mut_ptr(), (n == 0) as i32) };
+            let event = unsafe { folio_input(out.as_mut_ptr(), if n == 0 { wait_ms } else { 0 }) };
             match event {
                 0 => break,
                 4 | 6 => {

@@ -4,6 +4,7 @@ use super::*;
 use geometry::Group;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 mod geometry;
+mod preview;
 mod ui;
 pub const TOOL: usize = 9;
 pub const MOVE: usize = 10;
@@ -14,7 +15,7 @@ const EDIT: &str = "inkDraft";
 #[derive(Default)]
 pub struct Lasso {
     pick: Option<Group>,
-    pub last_move: (f32, f32),
+    pub(crate) preview: Option<preview::Preview>,
     pending: Option<Receiver<Result<String, String>>>,
     draft: String,
     page: usize,
@@ -31,6 +32,7 @@ impl Lasso {
     }
     pub fn clear(&mut self) {
         self.pick = None;
+        self.preview = None;
         self.draft.clear();
         self.page = 0;
     }

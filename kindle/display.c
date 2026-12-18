@@ -336,13 +336,13 @@ static int consume(Source *s, int j,struct input_event e,int *out){
 // Read evdev packets in blocks. Keep all SYN_REPORT coordinates in order;
 // the display can combine refreshes without decimating handwriting.
 // 0 idle, 1 down, 2 motion, 3 up, 4 quit, 5 cancel palm contact, 6 sleep.
-int folio_input(int *out,int wait){
+int folio_input(int *out,int max_wait_ms){
     if(ms()>=next_power_check){
         next_power_check=ms()+100;
         if(folio_yielding())return 6;
     }
     int timeout=service_display();
-    if(!wait)timeout=0;
+    if(timeout>max_wait_ms)timeout=max_wait_ms;
     if(display_failed)return 4;
     struct pollfd fds[4];
     for(int i=0;i<4;i++){

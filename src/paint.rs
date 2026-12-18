@@ -65,6 +65,17 @@ impl Board {
         self.publish_region(r, if fast { 1 } else { 0 })
     }
     pub fn publish_region(&mut self, r: Area, mode: i32) {
+        self.composite(r, mode, true, |_| {});
+    }
+    // A drag keeps the stationary scene in pix. Composite only the transient
+    // moving layer into the output buffer, leaving the page intact underneath.
+    pub fn composite(
+        &mut self,
+        r: Area,
+        mode: i32,
+        from_canvas: bool,
+        overlay: impl FnOnce(&mut [u8]),
+    ) {
         let x = ((r.x * K).floor() as i32).clamp(0, W);
         let y = ((r.y * K).floor() as i32).clamp(0, H);
         let x1 = (((r.x + r.w) * K).ceil() as i32).clamp(0, W);
@@ -78,25 +89,39 @@ impl Board {
             w: x1 - x,
             h: y1 - y,
         };
-        for row in y..y1 {
-            let start = (row * W + x) as usize;
-            let end = (row * W + x1) as usize;
-            for (out, c) in self.gray[start..end]
-                .iter_mut()
-                .zip(self.pix.data()[4 * start..4 * end].chunks_exact(4))
-            {
-                *out = if c[0] == c[1] && c[1] == c[2] {
-                    c[0]
-                } else {
-                    ((c[0] as u16 * 77 + c[1] as u16 * 150 + c[2] as u16 * 29) >> 8) as u8
-                };
+        if from_canvas {
+            for row in y..y1 {
+                let start = (row * W + x) as usize;
+                let end = (row * W + x1) as usize;
+                for (out, c) in self.gray[start..end]
+                    .iter_mut()
+                    .zip(self.pix.data()[4 * start..4 * end].chunks_exact(4))
+                {
+                    *out = if c[0] == c[1] && c[1] == c[2] {
+                        c[0]
+                    } else {
+                        ((c[0] as u16 * 77 + c[1] as u16 * 150 + c[2] as u16 * 29) >> 8) as u8
+                    };
+                }
             }
         }
+        overlay(&mut self.gray);
         panel::publish(&self.gray, W, H, rect);
         #[cfg(feature = "kindle")]
         device::publish(&self.gray, rect, mode);
         #[cfg(not(feature = "kindle"))]
         let _ = mode;
+    }
+    pub fn preview_png(&self, path: &str) -> R<()> {
+        image::save_buffer_with_format(
+            path,
+            &self.gray,
+            W as u32,
+            H as u32,
+            image::ColorType::L8,
+            image::ImageFormat::Png,
+        )?;
+        Ok(())
     }
     pub fn hit(&mut self, r: Area, action: impl Into<String>) {
         self.hits.push((r, action.into()))

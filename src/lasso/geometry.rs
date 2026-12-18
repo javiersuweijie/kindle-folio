@@ -245,20 +245,19 @@ impl Group {
     }
     // Leave unselected pixels in place while previewing a move. The actual
     // notebook is untouched until pen-up, even if the gesture is interrupted.
-    pub fn preview(&self, board: &mut Board, items: &[Item], view: View, dx: f32, dy: f32) {
-        let shifted = View {
-            dx: view.dx + dx,
-            dy: view.dy + dy,
-            ..view
-        };
+    pub fn background(&self, board: &mut Board, items: &[Item], view: View) {
         let mut start = 0;
         for part in &self.parts {
             board.ink(&items[start..part.idx], view);
             board.ink(&part.outside, view);
-            board.ink(&part.inside, shifted);
             start = part.idx + 1;
         }
         board.ink(&items[start..], view);
+    }
+    pub fn foreground(&self, board: &mut Board, view: View) {
+        for part in &self.parts {
+            board.ink(&part.inside, view);
+        }
     }
     // A single undo must recover the *unsplit* original strokes. Never write
     // intermediate slices into the model as the lasso is being drawn.
