@@ -14,7 +14,7 @@ edit=tap(667,41)
 save=tap(667,41)
 first=tap(76,156)
 enter="key 28 0\n"
-sidebar="key 15 0\n"+tap(90,421)
+sidebar="key 15 0\n"+tap(85,948)+tap(90,156)
 with tempfile.TemporaryDirectory() as d:
     root=Path(d)
     v=root/'notes'

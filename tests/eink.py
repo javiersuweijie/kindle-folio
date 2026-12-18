@@ -34,7 +34,7 @@ with TemporaryDirectory() as d:
     assert yy-y<73 and xx-x<150 and yy<350
     file=root/"notes/Check.md"
     file.write_text("")
-    open_note="key 15 0\n"+tap(100,421)+tap(71,156)+tap(661,41)
+    open_note="key 15 0\n"+tap(85,948)+tap(90,156)+tap(71,156)+tap(661,41)
     drive(open_note+tap(55,945)+tap(48,756)+tap(48,756)+"paste "+text.encode().hex()+"\n"+shot("partial")+tap(665,43))
     assert file.read_text()=="Qq"+text
     drive(open_note+tap(694,615)+shot("again"))

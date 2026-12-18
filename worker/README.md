@@ -34,9 +34,9 @@ Save the hostname printed by Wrangler. At the secret prompt, enter a unique rand
 
 ## Connect each device
 
-1. Start with the device that has the original notebooks. Enable Wi-Fi and open **Sidebar → Sync & services → WebDAV & Cloudflare R2**.
+1. Start with the device that has the original notebooks. Enable Wi-Fi and open **Sidebar → Settings → Sync & services → WebDAV & Cloudflare R2**.
 2. Enter the Worker hostname or the full `https://your-host/dav/` URL, the username (default `folio`) and the password. **Test connection** checks access without uploading.
 3. Choose **Save & sync** to exchange supported files. Wait for completion before connecting the next device. Enable **Sync imported PDFs** on both devices to share PDF originals and editable annotations.
-4. Use **… → Sync now** or leave Folio open for automatic sync about every five minutes. Avoid running another sync service on the same vault.
+4. Tap the sync icon beside **…** to sync immediately. With sync enabled, Folio 0.12.2 also syncs on launch, on return from sleep and about every five minutes while open. Avoid running another sync service on the same vault.
 
 Use **Sync & services → Review conflicts → Keep both** for simultaneous edits. Delete and restore notebooks through Folio. Deleted pages move to `notes/Archive/Folio/` for up to 30 days. The daily cleanup can permanently remove expired items.

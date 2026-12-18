@@ -29,7 +29,8 @@ export function envelope(privateKey, platform, version, data, changes) {
     build: buildNumber(version),
     channel: version.includes("-") ? "beta" : "stable",
     platform,
-    minimumLauncher: 1,
+    minimumLauncher: platform === "kindle-runtime" ? 2 : 1,
+    ...(platform === "kindle-runtime" ? { runtimeProtocol: 1 } : {}),
     minimumSyncProtocol: 1,
     dataSchema: 1,
     rollbackCompatible: true,
@@ -51,6 +52,14 @@ export function publicKeyFromTrust(trust) {
   });
 }
 
+// One download, two distinct authorizations. Never infer permission to run
+// the supervisor from a legacy editor signature.
+function hasRuntime(version, kindle) {
+  const present = kindle.includes(Buffer.from("folio-kindle-runtime/1"));
+  check(present || buildNumber(version) < buildNumber("0.12.0-beta.1"), "Missing Kindle runtime protocol");
+  return present;
+}
+
 export function verifyRelease(record, engines, key) {
   const { build, version, channel, targets } = record;
   check(
@@ -58,6 +67,10 @@ export function verifyRelease(record, engines, key) {
     "Invalid release",
   );
   const platforms = ["kindle", "macos"];
+  if (hasRuntime(version, engines.kindle)) {
+    check(targets["kindle-runtime"], "Missing Kindle runtime signature");
+    platforms.push("kindle-runtime");
+  } else check(!targets["kindle-runtime"], "Unexpected Kindle runtime signature");
   if (targets["windows-x64"] || engines["windows-x64"]) {
     check(targets["windows-x64"] && engines["windows-x64"], "Missing Windows editor or signature");
     platforms.push("windows-x64");
@@ -69,13 +82,18 @@ export function verifyRelease(record, engines, key) {
       "Bad release signature",
     );
     const data = JSON.parse(payload);
-    const digest = createHash("sha256").update(engines[platform]).digest("hex");
+    const runtime = platform === "kindle-runtime";
+    const engine = engines[runtime ? "kindle" : platform];
+    const digest = createHash("sha256").update(engine).digest("hex");
     check(
       data.platform === platform &&
         data.version === version &&
         data.channel === channel &&
         data.build === build &&
-        data.size === engines[platform].length &&
+        data.minimumLauncher === (runtime ? 2 : 1) &&
+        data.runtimeProtocol === (runtime ? 1 : undefined) &&
+        data.dataSchema === 1 && data.minimumSyncProtocol === 1 && data.rollbackCompatible === true &&
+        data.size === engine.length &&
         data.sha256 === digest,
       "Engine mismatch",
     );
@@ -139,6 +157,9 @@ function signedEditors(version, kindle, macos, notes, key, windows) {
       "Engine version does not match tag",
     );
     record.targets[platform] = envelope(key, platform, version, data, changes);
+    if (platform === "kindle" && hasRuntime(version, data)) {
+      record.targets["kindle-runtime"] = envelope(key, "kindle-runtime", version, data, changes);
+    }
     engines[platform] = data;
   }
   return { record, engines };

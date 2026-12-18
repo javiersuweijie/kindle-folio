@@ -116,6 +116,7 @@ pub struct App {
     pub reset_job: Option<reset::Task>,
     pub job: Option<Child>,
     pub due: Instant,
+    pub(crate) open_sync_retry: Option<usize>,
     pub changed: Option<Instant>,
     ink_job: Option<std::thread::JoinHandle<bool>>,
     ink_pending: bool,
@@ -217,6 +218,7 @@ impl App {
             silent: false,
             reset_job: None,
             job: None,
+            open_sync_retry: None,
             due: Instant::now() + Duration::from_secs(if bin.pending() { 3 } else { 300 }),
             changed: None,
             ink_job: None,
@@ -233,7 +235,9 @@ impl App {
             pdf_sync: cfg["sync_pdfs"] == true,
             layout: layout::Layout::load()?,
         };
-        if recovering {
+        if updates::safe_mode() {
+            app.say("Safe mode · automatic sync and updates paused");
+        } else if recovering {
             app.say("Recovered after an interrupted session");
         }
         if let Err(e) = app.load_pdf() {
@@ -1069,6 +1073,26 @@ impl App {
         d.ink.add(b);
         self.live_ink(&d.ink, last, b);
     }
+    // Device input is already released here. Save only edits that were
+    // visible before sleep. Never synthesize a tap or publish another frame.
+    #[cfg(any(feature = "kindle", test))]
+    pub(crate) fn sleep_contact(&mut self) -> R<()> {
+        if let Some(d) = self.drag.take().filter(|d| d.cmd.is_none() && d.moved) {
+            match d.tool {
+                2 | 3 => self.commit_ink(d)?,
+                4 => self.save()?,
+                0 if d.sel.is_some() => self.save()?,
+                _ => (),
+            }
+        }
+        Ok(())
+    }
+    fn commit_ink(&mut self, d: Drag) -> R<()> {
+        self.remember(History::Cut(self.b().items().len()));
+        self.bm().items_mut().extend(d.fragments);
+        self.bm().items_mut().push(d.ink);
+        self.submit_ink()
+    }
     fn finish_ink(&mut self, d: Drag) -> R<()> {
         let buttons = self.undo.is_empty() || !self.redo.is_empty();
         let overlaps = d.fragments.iter().chain([&d.ink]).any(|ink| {
@@ -1082,16 +1106,13 @@ impl App {
                 r.y < 74. || r.intersects(ui::BAR.grow(4.)) || r.y + r.h > 941.
             }
         });
-        self.remember(History::Cut(self.b().items().len()));
-        self.bm().items_mut().extend(d.fragments);
-        self.bm().items_mut().push(d.ink);
-        self.submit_ink()?;
+        self.commit_ink(d)?;
         self.dirty = overlaps;
         if !overlaps && buttons && !self.focus {
-            let rect = a(441., 14., 87., 44.);
+            let rect = a(ui::UNDO_X - 20., 14., ui::REDO_X - ui::UNDO_X + 40., 44.);
             self.board.fill(rect, BG);
-            self.board.icon("undo-2", 461., 36.5, 23., BLACK);
-            self.board.icon("redo-2", 508., 36.5, 23., 174);
+            self.board.icon("undo-2", ui::UNDO_X, 36.5, 23., BLACK);
+            self.board.icon("redo-2", ui::REDO_X, 36.5, 23., 174);
             self.board.publish_region(rect, 3);
         }
         Ok(())
@@ -1276,13 +1297,15 @@ impl App {
                 device::request_refresh();
             }
             "library" | "services" | "search" | "files" | "review" | "tasks" | "stars" | "ask"
-            | "more" | "links" | "vault" | "pages" | "help" | "shapes" => self.show(key),
+            | "settings" | "more" | "links" | "vault" | "pages" | "help" | "shapes" => {
+                self.show(key)
+            }
             "moreRows" => {
                 if self.board.hits.iter().any(|(_, c)| c == "moreRows") {
-                    self.offset += ui::LIMIT
+                    self.offset += ui::row_limit(&self.menu)
                 }
             }
-            "lessRows" => self.offset = self.offset.saturating_sub(ui::LIMIT),
+            "lessRows" => self.offset = self.offset.saturating_sub(ui::row_limit(&self.menu)),
             "open" => self.go(n, parts.next().unwrap_or("0").parse()?, true)?,
             "back" => {
                 if let Some((id, pos, view)) = self.back.pop() {
@@ -1553,10 +1576,12 @@ impl App {
                 }
             }
             "dav" => self.connection_action(val)?,
+            "sync" if self.library.sync_job => (),
             "sync" if !self.sync => self.open_connection()?,
             "export" | "sync" => {
                 self.show("");
-                self.run(key, "")?
+                self.run(key, "")?;
+                self.library.sync_indicator = self.library.sync_job;
             }
             "ai" => {
                 self.show("");

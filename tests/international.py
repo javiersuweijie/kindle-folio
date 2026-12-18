@@ -11,7 +11,7 @@ with tempfile.TemporaryDirectory() as tmp:
     root=Path(tmp)
     note=root/"notes/阅读.md"
     note.parent.mkdir()
-    launch="key 15 0\n"+tap(80,421)+tap(70,156)
+    launch="key 15 0\n"+tap(85,948)+tap(90,156)+tap(70,156)
     def run(cmd):
         p=subprocess.run(sys.argv[1:],env=dict(os.environ,FOLIO_ROOT=tmp),input=cmd+"state\n",
                          timeout=140,capture_output=True,check=True,text=True)

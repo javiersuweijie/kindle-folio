@@ -50,6 +50,7 @@ pub fn run() -> R<()> {
     // Reserve input before loading the library. The kernel releases both
     // descriptors on a crash, and Guard handles all ordinary error paths.
     let mut app = App::new()?;
+    crate::resume::restore(&mut app);
     let mut beat = Instant::now();
     let mut last = Instant::now();
     let mut first = true;
@@ -83,6 +84,9 @@ pub fn run() -> R<()> {
         }
         if first {
             unsafe { folio_ready() }
+            // The supervisor starts a new editor on every confirmed wake.
+            // Queue work only after input and the first page are ready.
+            app.sync_on_open();
         }
         if first || beat.elapsed() > Duration::from_secs(2) {
             if let Some(p) = &alive {
@@ -139,7 +143,11 @@ pub fn run() -> R<()> {
     // keep them until the final save and the stock panel handoff are done.
     if sleeping {
         drop(_guard);
-        app.finish()
+        let contact = app.sleep_contact();
+        app.finish()?;
+        contact?;
+        crate::resume::save(&app);
+        Ok(())
     } else {
         let result = app.finish();
         drop(_guard);

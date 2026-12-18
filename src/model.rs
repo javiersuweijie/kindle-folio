@@ -85,7 +85,7 @@ impl Area {
             && b.y <= self.y + self.h
     }
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct View {
     pub z: f32,
     pub dx: f32,

@@ -180,6 +180,7 @@ impl App {
                 }
                 trash::load()?.check_scope(&self.connection.values())?;
                 update(Some(self.connection.values()))?;
+                self.open_sync_retry = None;
                 self.sync = true;
                 self.connection.saved = true;
                 self.connection.editing = false;
@@ -198,6 +199,7 @@ impl App {
                         saved["enabled"] = json!(false);
                         update(Some(saved))?;
                     }
+                    self.open_sync_retry = None;
                     self.sync = false;
                     self.connection.notice = "Sync paused. Your settings are saved.".into();
                 } else if !self.connection.forget {
@@ -206,6 +208,7 @@ impl App {
                         "Tap again to forget this login. Notes stay on both sides.".into();
                 } else {
                     update(None)?;
+                    self.open_sync_retry = None;
                     self.open_connection()?;
                     self.connection.notice = "Login removed from this device.".into();
                     self.status.clear();
@@ -235,7 +238,7 @@ impl App {
         g.button("arrow-left", 38., 37., 24., BLACK, "close");
         g.text("Sync & services", 75., 43., 18., BOLD, BLACK);
         let state = if self.sync {
-            "Every 5 minutes"
+            "Open, wake & every 5 min"
         } else {
             "Sync off"
         };

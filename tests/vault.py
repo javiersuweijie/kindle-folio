@@ -63,6 +63,25 @@ class Mock(BaseHTTPRequestHandler):
         images.append(text["text"])
         self.reply(200,json.dumps({"choices":[{"message":{"content":"test draft\n- [ ] review"}}]}).encode())
 
+def live_sync(root):
+    with subprocess.Popen([sys.argv[1]],env=dict(os.environ,FOLIO_ROOT=str(root)),
+                          stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as client:
+        def ask(command=""):
+            client.stdin.write(command+"state\n")
+            client.stdin.flush()
+            return json.loads(client.stdout.readline())
+        state=ask("touch down 1614 91\ntouch up 1614 91\n")
+        for _ in range(200):
+            if not state["syncing"]:
+                break
+            assert not state["status"],state
+            time.sleep(.03)
+            state=ask()
+        assert not state["syncing"],state
+        client.stdin.close()
+        assert client.wait(timeout=10)==0
+        return state["status"]
+
 def test(root,host):
     def run(*args,ok=True):
         cmd=[sys.argv[1],"--worker",*args]
@@ -72,6 +91,7 @@ def test(root,host):
     vault=root/"notes"
     vault.mkdir()
     (root/"books").mkdir()
+    (root/"books/.initialized").touch()
     local=vault/"Field #1.md"
     local.write_text("Local")
     (vault/".private.md").write_text("Ignored")
@@ -84,13 +104,19 @@ def test(root,host):
     path="remote folder/Notes & tasks.md"
     assert remote[local.name]==b"Local" and (vault/path).read_bytes()==remote[path]
     assert not (vault/".obsidian").exists() and ".private.md" not in remote
+    assert live_sync(root)==""
+    assert (root/"worker-v2.txt").read_text()=="Sent 0 · Received 0 · Review 0 · Skipped 0"
+    remote[path]=b"One change"
+    assert "Received 1" in live_sync(root)
+    assert live_sync(root)==""
+    print("PASS unchanged sync is silent, an incoming edit still shows a toast")
     local.write_text("Revised")
     remote[path]=b"Changed"
     run("sync")
     assert remote[local.name]==b"Revised" and (vault/path).read_text()=="Changed"
     remote[path]=b"Desktop edit"
     (vault/path).write_text("Kindle edit")
-    assert "Review 1" in run("sync")
+    assert "Review 1" in live_sync(root)
     assert (vault/path).read_text()=="Kindle edit" and remote[path]==b"Desktop edit"
     assert next((root/"review").rglob("*.md")).read_text()=="Desktop edit"
     conflict=next((root/"review").rglob("*.md"))
@@ -108,8 +134,8 @@ def test(root,host):
     assert out.name in next((vault/"Folio").rglob("*.md")).read_text()
     assert any(name.startswith("Ink/HTMD_") and data==out.read_bytes() for name,data in remote.items())
     run("import",str(out.relative_to(vault)))
-    assert len(list((root/"books").iterdir()))==2
-    book=next((root/"books").iterdir()).stem
+    assert len(list((root/"books").glob("*.json")))==2
+    book=next((root/"books").glob("*.json")).stem
     run("transcribe",book,"0")
     run("ask",book,"0","What did I miss?")
     assert len(images)==2 and "literally" in images[0] and images[1]=="What did I miss?"

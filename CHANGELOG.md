@@ -2,6 +2,35 @@
 
 [Download the latest release](https://github.com/javiersuweijie/kindle-folio/releases/latest) · [Installation and recovery](docs/INSTALL.md)
 
+## 0.12.2 · Sync on launch and wake
+
+- **Open Folio or wake your device** — With sync enabled, Folio checks for changes as soon as your page is ready. On Kindle this happens when Folio returns to the screen. The usual five-minute schedule continues while the app is open.
+- **While Wi-Fi reconnects** — Folio retries connection failures in the background. Sign-in errors appear immediately. You can keep writing while the sync runs.
+- **Quiet when up to date** — An unchanged library shows no message. Paused sync stays paused, and Kindle safe mode skips automatic sync.
+
+## 0.12.1 · Returning to Folio after sleep
+
+- **Quick wake** — Folio listens for sleep and wake together, including while it saves the page and releases the screen. This covers quick power-button presses and cover close/open events.
+- **Slow wake** — Folio allows up to six seconds for the power service to settle after a wake event. It checks the display, input and PIN policy before reopening the page. A background system wake leaves the Kindle in control.
+- **Diagnostics** — If you wake to Home, check `folio/last-wake.log`. The last result survives a manual reopen. [See wake checks and recovery](docs/INSTALL.md#sleep-and-wake).
+
+The 0.12.0 USB launcher supports this update through **Settings → Sync & services → Software updates** once the signed release is available.
+
+## 0.12.0 · Signed Kindle launcher updates
+
+- **One USB install** — [Replace `documents/Folio 2.sh`](docs/INSTALL.md#install-and-check) and keep your existing `folio/` folder. Check for **Kindle Scribe · Runtime updates** in Software updates.
+- **Future updates** — The editor, pen and display driver, Kindle UI controls, sleep and wake, and Home redraw can now update together. Older launchers continue to receive editor updates.
+- **Recovery** — A separate watchdog checks the supervisor. Close the trial normally to keep the new version. A failed trial returns to the previous version on the next launch. An empty [`folio/safe-mode` file](docs/INSTALL.md#recovery-and-removal) starts the USB recovery copy.
+
+## 0.11.2 · Starred notebooks, quiet sync and Kindle wake
+
+- **Sidebar** — Starred notebooks appear above the rest. Nine notebooks fit on each page. The five shortcuts and **Settings** stay in place as you browse.
+- **Settings** — Open the bottom row of the sidebar for **PDFs & imports**, **Obsidian vault**, **Sync & services** and **Trash**.
+- **Sync** — Tap the sync icon beside **…**. A sync with no changes finishes quietly. Folio still reports transfers, conflicts, skipped files and failures. Find **Ask Folio** under **…**.
+- **Kindle sleep** — Folio can return to your page and zoom after a confirmed wake on supported Scribes without a PIN. With a PIN or an uncertain wake, unlock normally and reopen Folio yourself.
+
+**Kindle owners** — [Replace the USB launcher once](docs/INSTALL.md#install-and-check) for automatic return. Create `folio/wake-resume-off` to keep manual reopening.
+
 ## 0.11.1 · Faster PDF turns and a cleaner exit
 
 - **PDFs** — Folio prepares the next and previous pages while you read. Annotations are drawn separately so edits stay current. A distant jump or a page that is still rendering can take longer.

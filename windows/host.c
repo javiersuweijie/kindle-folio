@@ -12,7 +12,7 @@
 #include <string.h>
 
 enum { W=1860, H=2480 };
-enum { TICK, DOWN, MOVE, UP, KEY, TEXT, IMPORT, LIBRARY, SYNC, UPDATES };
+enum { TICK, DOWN, MOVE, UP, KEY, TEXT, IMPORT, LIBRARY, SYNC, UPDATES, OPEN_SYNC };
 enum { NEW_BOOK=40, OPEN_FOLDER, EXIT_APP, PASTE, UNDO, REDO, ZOOM_IN, ZOOM_OUT, FIT };
 typedef struct {
     int kind, x, y;
@@ -295,6 +295,9 @@ static LRESULT CALLBACK procedure(HWND win,UINT msg,WPARAM wp,LPARAM lp) {
             return 0;
         }
         case WM_TIMER: command(TICK); return 0;
+        case WM_POWERBROADCAST:
+            if (wp == PBT_APMRESUMESUSPEND) command(OPEN_SYNC);
+            return TRUE;
         case WM_COMMAND: action(LOWORD(wp)); return 0;
         case WM_KEYDOWN: keyboard(wp); return 0;
         case WM_CHAR:
@@ -360,6 +363,7 @@ int folio_window(void *app,const WCHAR *dir,int smoke) {
     command(TICK);
     ShowWindow(window,SW_SHOW);
     UpdateWindow(window);
+    if (!smoke) command(OPEN_SYNC);
     SetTimer(window,1,35,NULL);
     if (smoke) PostMessageW(window,WM_CLOSE,0,0);
     MSG msg;

@@ -41,7 +41,7 @@ restore() {
     fi
     rm -f "$lock/panel" "$lock/alive" "$lock/sleep" "$lock/armed" "$lock/scribe" \
         "$lock/owned" "$lock/next" "$lock/notice" "$lock/quiet" "$lock/damage" \
-        "$lock/verify" "$lock/approved" "$lock/can-probe" \
+        "$lock/runtime" "$lock/finished" "$lock/verify" "$lock/approved" "$lock/can-probe" \
         "$lock/request" "$lock/permit" "$lock/released" "$lock/power"
     rmdir "$lock"
     echo "Folio exit $(date)"
@@ -49,18 +49,18 @@ restore() {
 trap restore EXIT
 trap 'exit 1' INT HUP TERM
 exec >"$FOLIO_ROOT/folio-v2.log" 2>&1
-echo "Folio Kindle 0.11.1 start $(date)"
+echo "Folio Kindle 0.12.2 start $(date)"
 if pgrep -f '[r]eader.lua' >/dev/null 2>&1;then echo 'Close KOReader first';exit 1;fi
 if [ -s /tmp/grimoire.launcher.pid ];then
     other=$(cat /tmp/grimoire.launcher.pid)
     case "$other" in ''|*[!0-9]*) ;; *) if kill -0 "$other" 2>/dev/null; then echo 'Close the other reader first';exit 1;fi;; esac
 fi
-"$app" --check-device || exit 1
-dd if="$fb" of="$lock/panel" bs=65536 count=352 2>/dev/null || exit 1
-[ -s "$lock/panel" ] || exit 1
+# Only the fixed USB binary can choose the signed runtime. Keep the
+# emergency path independent of the downloaded code and its update state.
+unset FOLIO_SAFE_MODE FOLIO_RECOVER
+export FOLIO_BOOTSTRAP_PROTOCOL=2
 if [ -e "$FOLIO_ROOT/unclean-v2" ]; then export FOLIO_RECOVER=1;fi
-echo running >"$FOLIO_ROOT/unclean-v2" || exit 1
-"$app" --supervise &
+"$app" --bootstrap &
 child=$!
 wait "$child"
 status=$?

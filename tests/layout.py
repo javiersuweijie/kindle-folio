@@ -51,13 +51,13 @@ with TemporaryDirectory() as td:
     assert (notes/'Notebooks/Personal.md').read_bytes()==b'User content'
     assert (notes/'Archive/Old.md').is_file()
     # Root folders Archive, Folio, Ink, Notebooks. Then Planner, then its index.
-    choose="key 15 0\n"+tap(97,421)+tap(70,209)+tap(70,156)+tap(302,41)+tap(70,156)+tap(245,944)+tap(445,590)
+    choose="key 15 0\n"+tap(85,948)+tap(90,156)+tap(70,209)+tap(70,156)+tap(302,41)+tap(70,156)+tap(245,944)+tap(445,590)
     assert run(choose)['pending']==1
     archive=notes/'Archive/Folio/Planner'
     assert not (notes/'Folio/Planner').exists()
     assert (archive/'Pages/Page-001.svg').exists() and (archive/'Planner.md').exists()
     assert (notes/'Folio/Planner (2)').exists()
-    run("key 15 0\n"+tap(78,946)+tap(60,103)+tap(245,944)+tap(445,590))
+    run("key 15 0\n"+tap(85,948)+tap(90,262)+tap(60,103)+tap(245,944)+tap(445,590))
     assert first==snapshot()
     run(choose)
     (archive/'Planner.md').write_text("changed in Archive")

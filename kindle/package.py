@@ -3,6 +3,7 @@ from pathlib import Path
 here=Path(__file__).resolve().parent
 binary=Path(sys.argv[1]).read_bytes()
 assert binary[:5]==b"\x7fELF\x01" and binary[18:20]==b"(\0"
+assert b"folio-kindle-runtime/1" in binary, "Missing Kindle runtime protocol"
 buf=io.BytesIO()
 with tarfile.open(fileobj=buf,mode="w",format=tarfile.USTAR_FORMAT) as tar:
     for name,content in (("folio",binary),("session.sh",(here/"session.sh").read_bytes())):

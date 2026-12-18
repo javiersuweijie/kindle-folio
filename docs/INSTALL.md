@@ -24,22 +24,48 @@ python3 kindle/package.py target/armv7-unknown-linux-musleabihf/release/folio "b
 
 ### Install and check
 
-**Upgrading to 0.11.1** — The Home redraw fix runs in the Kindle supervisor, which comes with the USB launcher. Back up the old `Folio 2.sh` and replace it once, even if you already installed the editor from Software updates. Keep the `folio/` folder and existing update key. The next launch installs the bundled editor and resets the previous editor selection. Future editor updates still work in the app.
+**Upgrading from a launcher older than 0.12** — Do this once even if you have already updated the editor. Save a copy of the old `documents/Folio 2.sh` and back up `folio/` to a computer. The new launcher leaves your library, sync configuration, public key and legacy editor slots in place.
 
-1. Close Folio and other readers. Connect by USB and copy **only** `build/documents/Folio 2.sh` into the Kindle’s top-level `documents/` directory. Replace the previous launcher if present. Leave the embedded binary intact.
-2. Eject and disconnect. Open **Folio 2** in Library. Draw in a disposable notebook, choose **… → Close Folio** and reopen it to verify the strokes. Check sleep, unlock and return to Home before relying on the app. Reopen Folio after sleep.
-3. To import a PDF, close Folio, copy the file to `folio/import/` over USB and eject. Reopen Folio and choose **Sidebar → PDFs & imports**. Kindle imports are limited to 64 MiB.
+1. Close Folio and other readers. Wait for Kindle Home. Connect by USB and extract the installer on your computer. Replace **only** `documents/Folio 2.sh` on the Kindle with the extracted file. For a local build, use `build/documents/Folio 2.sh`. Keep the file intact.
+2. Eject, disconnect and open **Folio 2** in Library. Choose **Sidebar → Settings → Sync & services → Software updates**. Check for **Kindle Scribe · Runtime updates**. If you see **Editor only**, the old script is still launching Folio. Test a line in a disposable notebook, close normally and reopen to verify the ink.
+3. To import a PDF, close Folio, copy the file to `folio/import/` over USB and eject. Reopen Folio and choose **Sidebar → Settings → PDFs & imports**. Kindle imports are limited to 64 MiB.
 
 Always close Folio and wait for the native screen before connecting USB.
 
+### Future Kindle updates
+
+In **Software updates**, choose **Check for updates → Download & install** with Wi-Fi and at least 30% charge. Tap **Close Folio** when the download is ready. Reopen from Library, try the new version and use **… → Close Folio** to confirm it. A PIN or sleep handoff alone cannot confirm a trial. If the first session ends that way, reopen the previous version and retry the update when convenient.
+
+The signed runtime includes the editor, input and display driver, device checks, supervisor, UI management, sleep and wake, and Home handoff. The USB script, bundled recovery program and verification rules stay fixed. Changing these or an incompatible protocol requires another USB install. The new updater needs a published release with a signed Kindle runtime. See [how signing and recovery work](../updates-worker/README.md#kindle-launcher-updates).
+
+### Automatic sync
+
+With WebDAV enabled, Folio 0.12.2 queues one background sync after the first page appears on launch or return from sleep. On Kindle this requires Folio to reopen, automatically or by hand. A background system wake leaves sync idle. Folio respects paused sync and safe mode, and leaves Wi-Fi and airplane mode under your control.
+
+If the connection fails, Folio retries after delays of 3, 10, 30 and 60 seconds. Login errors appear immediately. The five-minute schedule continues while Folio is open. To check wake sync, edit a synced Markdown file on another device while the Scribe sleeps, let that device sync, then wake the Scribe and check the file in **Settings → Obsidian vault**.
+
+### Sleep and wake
+
+Folio leaves sleep and wake to Kindle’s power service. Starting in 0.12.1, one continuous listener records both events even if you wake the device while the editor is saving. The editor releases the pen, touch screen and display to Kindle on sleep. Home may appear briefly while Folio checks that the Scribe has woken and restarts the editor.
+
+On a recognized Scribe without a PIN, Folio requires a sleep event or a power transition confirmed by the sleeping state, followed by an explicit `outOfScreenSaver` event. It allows up to six seconds for the device to settle, checks for a stable active screen, verifies the hardware and takes a fresh screen backup. It never sends a synthetic power press or requests Home on this path. A timer, a kernel wake or an active state alone cannot trigger a return.
+
+- **What returns** — Folio saves the current notebook and page. Zoom, pan and focus mode return once if the same page and revision are still available. The editor restarts, so undo history, selections, open menus and unfinished text box edits do not return. Finish typing before sleep.
+- **When to reopen manually** — With a device PIN, compatibility mode, an unsupported firmware version or a missing power event, unlock normally and open Folio from Library. A wake event alone cannot establish that the PIN was accepted. Another sleep during wake or a lost event listener also requires a manual reopen.
+- **Disable automatic return** — Close Folio and place an empty file named `wake-resume-off` in `folio/` over USB. Remove it to allow automatic return again. This setting leaves the normal drawing mode unchanged.
+- **Device check** — Zoom in on page two, draw a line, put the Scribe to sleep and wake it. Check that native sleep and lock screens remain usable, then check the saved line and zoom. Try a quick wake, a longer sleep, and the cover if you use one. Close normally after testing.
+- **If Home stays visible** — Save `folio/folio-v2.log` before manually opening Folio. If you already reopened, `folio/last-wake.log` keeps the latest result and its time in Unix milliseconds. “Manual return” explains the failed check. “Wake accepted” means Folio started relaunching. “Resumed editor reached its first frame” means the editor reported progress, which cannot confirm the physical screen updated. The bootstrap version at the top of the main log may remain 0.12.0 after an in-app update. Check the `folio-kindle-runtime/1` line for the running version.
+
 ### Recovery and removal
 
+- **Start the USB recovery copy** — Close Folio or restart the Kindle. Create an empty file named `safe-mode` directly inside `folio/` over USB, with no extension. Eject and open Folio. This bypasses downloaded slots and pauses automatic sync, software updates, UI suspension, automatic wake return and hardware pen mode. Normal handwriting stays available. Remove the file while Folio is closed to resume normal launches. Safe mode leaves pending updates intact.
+- **Undo a runtime update** — Under **Software updates**, tap **Restore previous runtime** and confirm, close and reopen. If Folio cannot open, remove `safe-mode` and create an empty `folio/force-rollback` file instead. The next normal launch cancels an unconfirmed update or switches to the previous version. To start over with the USB version, move only `folio/updates/runtime-v1/` to your computer while Folio is closed. Save `folio/folio-v2.log` and `folio/updates/runtime-v1/update.log` for troubleshooting.
 - **Ghosting or clock overlay** — Use **… → Refresh**. If Home reacts to touches, stop using Folio. Save `folio/folio-v2.log` before relaunching.
 - **Compatibility mode** — Create an empty file named `folio/ui-suspension-off` over USB to keep the native UI running. Framebuffer monitoring stays on. For pen issues, try `folio/pen-mode-off`. Remove either file to revert that setting.
 - **Blank screen after closing** — Allow a few seconds for Home to repaint. If the Kindle is still blank, press Power briefly to sleep and again to wake. Save `folio/folio-v2.log` before reopening Folio. Look for `requested native Home redraw` or `Home redraw unavailable`. The first confirms the system accepted the request. Only a device check can confirm that Home became visible.
 - **Frozen screen** — Wait about 45 seconds for recovery. If the Kindle remains unresponsive, hold Power for about 40 seconds, release it and let the Kindle restart. Recent changes may be lost.
 - **Uninstall** — Close Folio, back up the library, then remove `documents/Folio 2.sh` and `folio/native-v2/`. To clear downloaded software, move `folio/updates/` aside and keep a copy of its public trust.json. Keep the rest of `folio/`. This leaves cloud data untouched.
-- **Roll back** — Reinstall your saved launcher. Keep sync off until you verify library compatibility. Using an older client with a vault that has been reset can bring back deleted files.
+- **Restore the old USB launcher** — Replace `documents/Folio 2.sh` with the copy you saved. Its legacy editor slots may still be present. Keep sync off until you verify library compatibility. Using an older client with a vault that has been reset can bring back deleted files.
 
 ## Mac
 
@@ -90,7 +116,7 @@ Install Python 3 and Pillow. On Linux and macOS the host build runs the editor w
 
 ```sh
 cargo build --locked --release
-for suite in shapes lasso editor markdown international pdf_view eink trash vault
+for suite in sidebar shapes lasso editor markdown international pdf_view eink trash vault open_sync
 do
   python3 "tests/$suite.py" target/release/folio || exit 1
 done
@@ -104,3 +130,6 @@ To test the [MCP server](../mcp-worker/README.md) with the host editor, run thes
 export FOLIO_BIN="$PWD/target/release/folio"
 (cd mcp-worker && npm ci && npm test)
 ```
+
+
+On Linux, run `python3 tests/launcher.py "build/documents/Folio 2.sh"` and `python3 tests/runtime_update.py` with Cargo, a C compiler and Node.js 24. The tests run the real bootstrap, session manager and update code with mock hardware, locally generated signing keys and a loopback release server. Verify responsiveness, screen refresh, input release and PIN behavior separately on your Scribe.

@@ -93,6 +93,7 @@ fn event(app: &mut App, e: &Event) -> R<()> {
         7 if !app.writing() => app.action("library")?,
         8 if !app.writing() => app.action("sync")?,
         9 if !app.writing() => app.update_action("open")?,
+        10 => app.sync_on_open(),
         _ => {}
     }
     Ok(())

@@ -6,7 +6,8 @@ base=Path(__file__).resolve().parents[1]
 session=(base/"kindle/session.sh").read_text()
 launcher=(base/"kindle/launcher.sh").read_text()
 supervisor=(base/"kindle/supervisor.rs").read_text()
-assert all(word not in session+launcher+supervisor for word in
+bootstrap=(base/"kindle/bootstrap.rs").read_text()
+assert all(word not in session+launcher+supervisor+bootstrap for word in
     ["killall", "preventScreenSaver", "volumd", "lab126_gui", "/dev/mmc", "mount ", "mkfs"])
 assert "trap restore EXIT" in session
 assert 'command("initctl", &["status", name]' in supervisor
@@ -27,13 +28,12 @@ def state(pid):
     return path.read_text().split(') ')[1][0] if path.exists() else '-'
 
 def build_guard(binfile):
-    # Use Cargo's exact locked libc artifact (also works with multiple toolchains).
-    import json
-    build=subprocess.check_output(['cargo','build','--locked','--release','--message-format=json'],cwd=base,text=True)
-    lib=next(f for line in build.splitlines() for obj in [json.loads(line)]
-          if obj.get('target',{}).get('name')=='libc' for f in obj['filenames'] if f.endswith('.rlib'))
-    subprocess.run(['rustc','--edition=2021','-Cpanic=abort','--cfg','test','--extern','libc='+lib,'-Dwarnings',
-                    base/'tests/supervisor_fixture.rs','-o',binfile],check=True)
+    import json, shlex
+    build=subprocess.check_output(['cargo','test','--locked','--release','--features','kindle',
+        '--bin','folio','--no-run','--message-format=json'],cwd=base,text=True)
+    binary=next(obj['executable'] for line in build.splitlines() for obj in [json.loads(line)]
+        if obj.get('target',{}).get('name')=='folio' and obj.get('executable'))
+    exe(binfile,'#!/bin/sh\nexport FOLIO_TEST_ROLE="$1"\nexec '+shlex.quote(binary)+' --exact fixture::role --nocapture\n')
 
 def put(path,text):
     path.parent.mkdir(parents=True,exist_ok=True)
@@ -58,9 +58,11 @@ def install(d,case,guard):
 case "$1" in
 --check-device)
     [ "$CASE" != unsupported ] || exit 2
+    if [ "$CASE" = wakePreflight ] && [ -s editorpid ]; then exit 2; fi
     [ "$CASE" = otherdevice ] || touch "$FOLIO_SCRIBE_PROBE"
     exit 0 ;;
---supervise) echo $$ >supervisorpid; exec "$GUARD" "$1" ;;
+--bootstrap) exec "$GUARD" "$1" ;;
+--runtime-v1) echo $$ >supervisorpid; exec "$GUARD" "$1" ;;
 --recover-ui) exec "$GUARD" "$1" ;;
 --device) exec python3 editor.py ;;
 --reset-pen) echo reset >>resets; [ -f "$FOLIO_PEN_MARKER" ] ;;
@@ -91,20 +93,31 @@ for i in range(900):
         if (s/'permit').exists():
             P('sys/dev/fb0').write_text('BLANK' if case=='blank' else 'SAVED')
             (s/'released').touch()
-            (s/'panel').unlink()
+            if case!='badpanel':(s/'panel').unlink()
             sys.exit(0)
     time.sleep(.02)
 sys.exit(11)
 """)
     exe(d/'bin/lipc-wait-event',"""#!/bin/sh
-[ "$*" = "-s 0 com.lab126.powerd goingToScreenSaver,outOfScreenSaver" ] || exit 2
+[ "$*" = "-m -s 0 com.lab126.powerd goingToScreenSaver,outOfScreenSaver" ] || exit 2
 echo $$ >watchpid
 case "$CASE" in nowatcher|pinnowatcher) exit 1 ;; esac
-while [ ! -s event ];do sleep .02;done
-cat event
+# Only deliver edges following this subscription. A real multi-event
+# listener stays alive throughout both the sleep and the wake transitions.
+if [ -s wake-event ];then
+    while [ -s wake-event ];do sleep .01;done
+fi
+while [ ! -s event ] && [ ! -s wake-event ];do sleep .01;done
+if [ -s event ];then cat event; echo;fi
+echo $$ >wakepid
+while [ ! -s wake-event ];do sleep .01;done
+cat wake-event
+echo
+exec sleep 60
 """)
     exe(d/'bin/lipc-get-prop',"""#!/bin/sh
 case "$*" in
+"com.lab126.powerd battLevel") echo 90 ;;
 "-s com.lab126.powerd state") [ "$CASE" != unknown ] && cat sys/state ;;
 "-s com.lab126.pillow disableEnablePillow")
   case "$CASE" in writeonly|missing) exit 1;;slow) exec sleep 10;;esac
@@ -149,8 +162,9 @@ echo "$2 start/running, process $(cat "sys/$2.pid")"
                 PATH=str(d/'bin')+os.pathsep+os.environ['PATH'])
 
 @contextmanager
-def fixture(d,case,guard):
+def fixture(d,case,guard,prepare=None):
     env=install(d,case,guard)
+    if prepare:prepare(env)
     children={}
     pro=None
     try:
@@ -277,30 +291,143 @@ def run(d,case,guard):
             assert read(f)=='private '+f
         print('PASS',case,flush=True)
 
-with tempfile.TemporaryDirectory() as td:
-    root=Path(td)
-    guard=root/'guard'
-    build_guard(guard)
-    for case in ('normal','blank','nohome','hungHome','lateSleep','pin','sleep','wake','button','pinlate','lockframe','lost','prepaused','partial','interrupted',
-        'hang','crash','guardcrash','sleephang','noframe','earlycrash','unsupported','locked','pinnowatcher',
-        'retry','wrongpid','future','otherdevice','fallback','recovery','liveoff','nowatcher','missing',
-        'writeonly','unknown','slow'):
-        d=root/case
-        try:run(d,case,guard)
-        except Exception:
-            print(case,(d/'folio-v2.log').read_text() if (d/'folio-v2.log').exists() else '')
-            raise
-    if len(sys.argv)>1:
-        script=Path(sys.argv[1]).resolve()
-        assert b"__FOLIO_FILES__\n" in script.read_bytes()
-        d=root/'install'
-        d.mkdir()
-        note=d/'notes/keep.md'
-        put(note,'private')
-        env=dict(os.environ,FOLIO_ROOT=str(d))
-        for i in range(2):
-            subprocess.run(["sh",script,"--unpack-only"],env=env,check=True,timeout=10)
-            assert (d/"native-v2/session.sh").read_text()==session and note.read_text()=="private"
-        shutil.rmtree(d/"native-v2")
-        assert note.read_text()=="private"
-        print("PASS package install, re-run, removal of runtime and preservation of test notes")
+def wake_test(d,case,guard):
+    d.mkdir()
+    session=d/'session'
+    panel=d/'sys/dev/fb0'
+    def log():return (d/'folio-v2.log').read_text()
+    def pid(name):return int((d/name).read_text())
+    def native():
+        assert panel.read_text()=='LOCKED' and not (d/'home-log').exists()
+        assert (d/'sys/pillow').read_text().strip()=='enabled'
+        assert all(state(c.pid)!='T' for c in children.values())
+    with fixture(d,case,guard) as (proc,children):
+        for cycle in range(2 if case=='resume' else 1):
+            await_condition(lambda:(session/'quiet').exists(),'running editor')
+            editor=pid('editorpid')
+            (session/'damage').touch()
+            await_condition(lambda:state(children['awesome'].pid)=='T','paused window manager')
+            panel.write_text('LOCKED')
+            put(d/'sys/state','screenSaver')
+            # Exercise both a raw button arriving before LIPC and idle sleep.
+            if not cycle:
+                (session/'power').touch()
+                await_condition(lambda:(session/'released').exists(),'early button release')
+            if case=='wakeOff': (d/'wake-resume-off').touch()
+            if case!='wakeState':
+                put(d/'event','goingToScreenSaver 2')
+            if case=='wakeOff':
+                assert proc.wait(timeout=4)==0 and 'wake confirmed' not in log()
+                native()
+                break
+            await_condition(lambda:log().count('screensaver confirmed')>cycle and (case=='wakeState' or (d/'wakepid').exists()),'passive wake listener')
+            assert state(editor)=='-' and (session/'released').exists()
+            assert not (session/'owned').exists() and not (session/'panel').exists()
+            native()
+            if case!='wakeState':
+                assert pid('wakepid')==pid('watchpid')
+                (d/'event').unlink()
+            if case=='wakePin':put(d/'sys/var/local/system/userpasswdenabled','1')
+            if case=='wakeLost':
+                os.kill(pid('wakepid'),signal.SIGKILL)
+            else:
+                if case in ('resume','wakeDelayed','wakeState','wakeTransient'):
+                    panel.write_text('FRESH'+str(cycle))
+                if case=='wakeTransient':
+                    put(d/'sys/state','unknown')
+                    time.sleep(.27)
+                    put(d/'sys/state','suspended')
+                    assert pid('editorpid')==editor
+                if case!='wakeDelayed':
+                    put(d/'sys/state','unknown' if case=='wakeUnknown' else 'active')
+                if case!='wakeMissed':
+                    put(d/'wake-event','garbage' if case=='wakeInvalid' else 'outOfScreenSaver 1')
+                if case=='wakeDelayed':
+                    time.sleep(1.5)
+                    assert pid('editorpid')==editor
+                    put(d/'sys/state','"active"')
+                if case=='wakeAnotherSleep':
+                    await_condition(lambda:not (session/'released').exists(),'listener re-armed')
+                    put(d/'sys/state','screenSaver')
+                    put(d/'event','goingToScreenSaver')
+            if case not in ('resume','wakeDelayed','wakeState','wakeTransient'):
+                assert proc.wait(timeout=5)==0 and pid('editorpid')==editor
+                assert 'Manual return' in (d/'last-wake.log').read_text()
+                native()
+                break
+            await_condition(lambda:(session/'quiet').exists() and pid('editorpid')!=editor,'resumed editor')
+            assert panel.read_text()=='DRAWN' and (session/'panel').read_text()=='FRESH'+str(cycle)
+            assert 'first frame' in (d/'last-wake.log').read_text()
+            assert not any((session/name).exists() for name in ('power','sleep','released','damage','permit','approved'))
+            assert state(children['awesome'].pid)!='T'
+            assert not (d/'home-log').exists()
+            (d/'wake-event').unlink()
+            (d/'wakepid').unlink()
+        if case in ('resume','wakeDelayed','wakeState','wakeTransient'):
+            (d/'close').touch()
+            assert proc.wait(timeout=5)==0 and panel.read_text()=='HOME'
+            assert (d/'home-log').read_text().splitlines()==['request']
+        assert not session.exists() and not (d/'unclean-v2').exists()
+        assert (d/'notes/keep.md').read_text()=='private notes/keep.md'
+        print('PASS',case,flush=True)
+
+def burst_test(d,case,guard):
+    d.mkdir()
+    with fixture(d,case,guard) as (proc,children):
+        s=d/'session'
+        await_condition(lambda:(s/'quiet').exists(),'first editor')
+        first=(d/'editorpid').read_text()
+        # Both edges arrive before the first editor finishes cleanup. The
+        # one-shot implementation missed this pair and returned to Home.
+        extra='\ngoingToScreenSaver 2' if case=='burstSleep' else ''
+        put(d/'event','goingToScreenSaver 4\noutOfScreenSaver 6'+extra)
+        await_condition(lambda:(d/'wakepid').exists(),'queued events')
+        (d/'event').unlink()
+        if case=='burst':
+            await_condition(lambda:(s/'quiet').exists() and (d/'editorpid').read_text()!=first,'rapid wake')
+            assert not (d/'home-log').exists()
+            (d/'close').touch()
+        assert proc.wait(timeout=5)==0
+        assert not s.exists() and all(state(c.pid)!='T' for c in children.values())
+        if case=='burstSleep':
+            assert (d/'editorpid').read_text()==first and not (d/'home-log').exists()
+        else:
+            assert 'received ordered' in (d/'folio-v2.log').read_text()
+        print('PASS',case,flush=True)
+
+if __name__=="__main__":
+    with tempfile.TemporaryDirectory() as td:
+        root=Path(td)
+        guard=root/'guard'
+        build_guard(guard)
+        for case in ('normal','blank','nohome','hungHome','lateSleep','pin','sleep','wake','button','pinlate','lockframe','lost','prepaused','partial','interrupted',
+            'hang','crash','guardcrash','sleephang','noframe','earlycrash','unsupported','locked','pinnowatcher',
+            'retry','wrongpid','future','otherdevice','fallback','recovery','liveoff','nowatcher','missing',
+            'writeonly','unknown','slow'):
+            d=root/case
+            try:run(d,case,guard)
+            except Exception:
+                print(case,(d/'folio-v2.log').read_text() if (d/'folio-v2.log').exists() else '')
+                raise
+        for case in ('resume','wakeDelayed','wakeState','wakeTransient','wakePin','wakeOff','wakeLost','wakeMissed','wakeUnknown','wakeInvalid','wakePreflight','wakeAnotherSleep'):
+            d=root/case
+            try:wake_test(d,case,guard)
+            except Exception:
+                print(case,(d/'folio-v2.log').read_text())
+                raise
+        for case in ('burst','burstSleep'):
+            burst_test(root/case,case,guard)
+        if len(sys.argv)>1:
+            script=Path(sys.argv[1]).resolve()
+            assert b"__FOLIO_FILES__\n" in script.read_bytes()
+            d=root/'install'
+            d.mkdir()
+            note=d/'notes/keep.md'
+            put(note,'private')
+            env=dict(os.environ,FOLIO_ROOT=str(d))
+            for i in range(2):
+                subprocess.run(["sh",script,"--unpack-only"],env=env,check=True,timeout=10)
+                assert (d/"native-v2/session.sh").read_text()==session and note.read_text()=="private"
+            shutil.rmtree(d/"native-v2")
+            assert note.read_text()=="private"
+            print("PASS package install, re-run, removal of runtime and preservation of test notes")

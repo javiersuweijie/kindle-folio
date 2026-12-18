@@ -112,7 +112,7 @@ with tempfile.TemporaryDirectory() as d, ThreadingHTTPServer(("127.0.0.1",0),Fix
         assert items()==original
         release.set()
         wait_for("inkReview")
-        assert ask(tap(19,300)+tap(461,36))["menu"]=="inkReview" and items()==original
+        assert ask(tap(19,300)+tap(519,36))["menu"]=="inkReview" and items()==original
         assert ask(tap(372,800))["menu"]=="edit"
         # Insert at a tapped caret, then drag across the inserted text
         # and delete it. The original UTF-8 transcript must be intact.

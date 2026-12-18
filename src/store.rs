@@ -408,6 +408,35 @@ pub fn worker(args: &[String]) -> R<()> {
     result.map(|_| ())
 }
 impl App {
+    // Only live sessions call this. Workers, data resets and scripted
+    // imports must never start a second WebDAV job as a side effect.
+    pub fn sync_on_open(&mut self) {
+        if !self.sync || updates::safe_mode() || self.reset_job.is_some() {
+            return;
+        }
+        // Share the normal timer and job slot. If a desktop transfer was
+        // already in progress at wake, its result handles this request.
+        self.open_sync_retry = Some(0);
+        if !self.library.sync_job {
+            self.due = Instant::now();
+        }
+    }
+
+    fn retry_open_sync(&mut self) -> bool {
+        let Some(attempt) = self.open_sync_retry.take() else {
+            return false;
+        };
+        let Some(delay) = [3, 10, 30, 60].get(attempt).copied() else {
+            return false;
+        };
+        if !self.sync || updates::safe_mode() {
+            return false;
+        }
+        self.open_sync_retry = Some(attempt + 1);
+        self.due = Instant::now() + Duration::from_secs(delay);
+        true
+    }
+
     pub fn run(&mut self, mode: &str, q: &str) -> R<()> {
         self.flush_ink()?;
         if self.job.is_some() {
@@ -431,9 +460,8 @@ impl App {
         if mode == "sync" {
             self.due = Instant::now() + Duration::from_secs(300);
         }
-        if !self.silent {
+        if !self.silent && !self.library.sync_job {
             self.say(match mode {
-                "sync" => "Updating your vault…",
                 "export" => "Exporting PDF…",
                 _ => "Reading this page’s ink…",
             })
@@ -468,20 +496,40 @@ impl App {
                 self.job = None;
                 self.status = fs::read_to_string(root().join("worker-v2.txt"))
                     .unwrap_or_else(|_| "Worker stopped".into());
+                let unchanged =
+                    self.library.sync_job && exit.success() && self.status == dav::UNCHANGED;
                 if self.library.sync_job {
                     self.library.sync_job = false;
+                    // Wi-Fi and DNS can return after the first frame. Never
+                    // hide an HTTP error, conflict, or user-initiated failure.
+                    let retrying = !exit.success()
+                        && self.status == CONNECTION_FAILED
+                        && !self.library.sync_indicator
+                        && self.retry_open_sync();
+                    if !retrying {
+                        self.open_sync_retry = None;
+                    }
+                    // Only a user-triggered sync lights the toolbar icon. A scheduled
+                    // no-op leaves the canvas, selection and any existing toast alone.
+                    self.dirty |= std::mem::take(&mut self.library.sync_indicator);
                     if exit.success() && self.status == reset::LINKED_RESET {
                         if let Err(e) = self.begin_reset(reset::Mode::Linked) {
                             self.say(&e.to_string());
                         }
                         return;
                     }
-                    if let Err(e) = self.flush_ink().and_then(|_| self.reload_bin()) {
-                        self.say(&e.to_string())
+                    if !unchanged {
+                        if let Err(e) = self.flush_ink().and_then(|_| self.reload_bin()) {
+                            self.say(&e.to_string())
+                        }
+                    }
+                    if retrying {
+                        self.status = "Waiting for connection · retrying sync".into();
+                        return;
                     }
                 }
                 self.connection_result(exit.success());
-                if self.menu != "connection" && (!self.silent || !exit.success()) {
+                if !unchanged && self.menu != "connection" && (!self.silent || !exit.success()) {
                     self.say(&self.status.clone())
                 }
             }
@@ -507,7 +555,7 @@ impl App {
                 self.say(&e.to_string())
             }
         }
-        let sync = self.sync && self.due <= Instant::now();
+        let sync = self.sync && self.due <= Instant::now() && !updates::safe_mode();
         if sync
             || self
                 .changed
@@ -515,7 +563,10 @@ impl App {
         {
             if let Err(e) = self.run(if sync { "sync" } else { "mirror" }, "") {
                 self.changed = None;
-                self.due = Instant::now() + Duration::from_secs(300);
+                if sync {
+                    self.open_sync_retry = None;
+                    self.due = Instant::now() + Duration::from_secs(300);
+                }
                 self.say(&e.to_string())
             }
         }

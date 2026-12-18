@@ -13,7 +13,7 @@ select=tap(303,41)
 all_rows=tap(58,945)
 confirm=tap(245,944)
 accept=tap(445,590)
-trash=library+tap(87,945)
+trash=library+tap(85,948)+tap(90,262)
 state="state\n"
 with tempfile.TemporaryDirectory() as d:
     root=Path(d)
@@ -30,14 +30,14 @@ with tempfile.TemporaryDirectory() as d:
                 p.stdin.write(data+state)
                 p.stdin.flush()
                 return json.loads(p.stdout.readline())
-            assert ask(library+event("down",93,527,tool))["menu"]=="library"
+            assert ask(library+event("down",93,382,tool))["menu"]=="library"
             if moved:
                 ask(event("move",93,598,tool))
             time.sleep(.64)
-            r=ask(event("up",93,598 if moved else 527,tool))
+            r=ask(event("up",93,598 if moved else 382,tool))
             assert r["selected"]==(0 if moved else 1),r
             if tool=="touch" and not moved:
-                assert ask(tap(47,580)+confirm)["confirm"]
+                assert ask(tap(47,435)+confirm)["confirm"]
                 r=ask(tap(219,591))
                 assert not r["confirm"] and r["selected"]==2 and not idx.exists(),r
                 assert ask(confirm+accept)["pending"]==2

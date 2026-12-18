@@ -6,6 +6,7 @@ pub struct Library {
     pub bin: trash::Bin,
     pub checked: Instant,
     pub sync_job: bool,
+    pub sync_indicator: bool,
     pub selecting: bool,
     pub selected: Items,
     pub all: Items,
@@ -17,6 +18,7 @@ impl Library {
             bin,
             checked: Instant::now(),
             sync_job: false,
+            sync_indicator: false,
             selecting: false,
             selected: Items::new(),
             all: Items::new(),
@@ -334,7 +336,16 @@ impl App {
                 FONT,
                 74,
             );
-        } else if self.menu == "library" || self.menu == "vault" {
+        } else if self.menu == "library" {
+            g.fill(a(21., 905., 376., 1.), 169);
+            g.icon("settings", 36., 948., 22., BLACK);
+            g.text("Settings", 65., 954., 17., BOLD, BLACK);
+            if self.updates.badge() {
+                g.dot(150., 948., 4., BLACK);
+            }
+            g.icon("chevron-right", 383., 948., 19., BLACK);
+            g.hit(a(6., 909., 409., 78.), "settings");
+        } else if self.menu == "vault" {
             g.fill(a(21., 905., 376., 1.), 169);
             g.icon("trash-2", 36., 948., 21., BLACK);
             g.text("Trash", 58., 954., 17., BOLD, BLACK);

@@ -99,7 +99,7 @@ Each exact, case-sensitive match must occur once in the original. A missing, rep
 npm run upload -- https://folio-mcp.your-name.workers.dev/mcp "My planner.pdf"
 ```
 
-Open the printed link on the same computer and approve writing. The command uses the MCP client SDK and retains its credentials only in memory. Turn on **Sidebar → Sync & services → Sync imported PDFs** on receiving devices. The Worker writes the immutable original, Markdown index and editable companion in that order. If interrupted, retry with the same file and filename. An already completed upload is refused.
+Open the printed link on the same computer and approve writing. The command uses the MCP client SDK and retains its credentials only in memory. Turn on **Sidebar → Settings → Sync & services → Sync imported PDFs** on receiving devices. The Worker writes the immutable original, Markdown index and editable companion in that order. If interrupted, retry with the same file and filename. An already completed upload is refused.
 
 ### Limits and recovery
 

@@ -119,7 +119,7 @@ with tempfile.TemporaryDirectory() as folder:
 with tempfile.TemporaryDirectory() as folder:
     root = Path(folder)
     # Password hit testing must use bullet advances even for wide Unicode.
-    connection = "key 15 0\n" + tap(100, 474) + tap(120, 103) + tap(140, 510)
+    connection = "key 15 0\n" + tap(85, 948) + tap(90, 209) + tap(120, 103) + tap(140, 510)
     script = (connection + paste("甲乙丙甲乙丙") + drag(35, 115, 68, 115) + shot("wide") +
               tap(525, 38) + paste("iiiiii") + drag(35, 115, 68, 115) + shot("narrow"))
     assert run(script)[0]["menu"] == "edit"

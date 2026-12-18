@@ -125,7 +125,7 @@ test("touch-only setup, read-only test, save, automatic first sync, pause and fo
     throw Error("No result for "+word+" "+errors);
   }
   try {
-    touch(38,37);touch(100,474);touch(90,103);
+    touch(38,37);touch(85,948);touch(90,209);touch(90,103);
     assert.equal((await readState()).menu,"connection");
     touch(100,284);type(url);
     touch(156,518);type("incorrect-password");
@@ -154,8 +154,8 @@ const tap=(x,y)=>{
   return "touch down "+point+"\ntouch up "+point+"\n";
 };
 const library="key 15 0\n", select=tap(300,41), confirm=tap(245,944)+tap(445,590);
-const restore=library+tap(85,946)+tap(65,103)+confirm;
-const vault=library+tap(97,421);
+const restore=library+tap(85,948)+tap(90,262)+tap(65,103)+confirm;
+const vault=library+tap(85,948)+tap(90,156);
 const findNote=name=>vault+tap(330,103)+"paste "+Buffer.from(name).toString("hex")+"\nkey 28 0\n";
 async function withDevices(check) {
   const temp=await mkdtemp(path.join(tmpdir(),"folio-trash-"));
@@ -222,7 +222,7 @@ test("Editable notebooks, previews and Markdown sync, archive and restore togeth
   const peer=path.join(b.root,"books",id+".json");
   assert.deepEqual(JSON.parse(await readFile(peer)),JSON.parse(items));
   for (const name of files) assert.deepEqual(await readFile(b.file(name)),await readFile(a.file(name)));
-  assert.equal((await a.use(library+select+tap(60,527)+confirm)).pending,1);
+  assert.equal((await a.use(library+select+tap(60,435)+confirm)).pending,1);
   await a.sync();await b.sync();
   await assert.rejects(readFile(native),{code:"ENOENT"});
   for (const name of files){
@@ -261,7 +261,7 @@ test("One selection moves two vault files, keeps a third and restores the pair o
     for(const name of names.slice(0,2)) await assert.rejects(readFile(dev.file(name)),{code:"ENOENT"});
     assert.equal(await readFile(dev.file(names[2]),"utf8"),names[2]);
   }
-  assert.equal((await a.use(library+tap(70,945)+tap(66,103)+tap(66,156)+confirm)).pending,2);
+  assert.equal((await a.use(library+tap(85,948)+tap(90,262)+tap(66,103)+tap(66,156)+confirm)).pending,2);
   await a.sync();await b.sync();
   for(const dev of [a,b]) for(const name of names) assert.equal(await readFile(dev.file(name),"utf8"),name);
 }));

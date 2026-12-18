@@ -131,6 +131,37 @@ test("GitHub notes and downloads use the signed release, with a separate optiona
     assert.throws(() => verifyRelease(signed, engines, key), /Missing Windows/);
     signed.targets["windows-x64"].signature = signed.targets.kindle.signature;
     assert.throws(() => verifyRelease(signed, all, key), /signature/);
+    // The same single Kindle asset also serves the protocol 2 bootstrap.
+    const packRuntime = () => run(process.execPath,
+      [script, "pack", "0.12.0", "kindle", "macos", "changes.txt", "runtime", "windows.exe"],
+      { env: { FOLIO_KEY_FILE: join(dir, "keys/signing.pem") }, stdio: "pipe" });
+    for (const [name, data] of Object.entries(all)) {
+      const updated = Buffer.from(data);
+      updated.write("folio-engine/0.12.0/schema1", 128);
+      write(name === "windows-x64" ? "windows.exe" : name, updated);
+    }
+    assert.throws(packRuntime, /Missing Kindle runtime protocol/);
+    const kindle = load("kindle");
+    kindle.write("folio-kindle-runtime/1", 512);
+    write("kindle", kindle);
+    packRuntime();
+    prepare(join(dir, "runtime"), join(dir, "builds"), join(dir, "full"), trust, []);
+    const dual = JSON.parse(load("full/manifest.json"));
+    const next = { kindle, macos: load("macos"), "windows-x64": load("windows.exe") };
+    verifyRelease(dual, next, key);
+    const runtime = JSON.parse(dual.targets["kindle-runtime"].payload);
+    const legacy = JSON.parse(dual.targets.kindle.payload);
+    assert.equal(runtime.minimumLauncher, 2);
+    assert.equal(runtime.runtimeProtocol, 1);
+    assert.equal(legacy.minimumLauncher, 1);
+    assert.equal(runtime.sha256, legacy.sha256);
+    assert.match(load("runtime/notes.md").toString(), /via USB once/);
+    assert.deepEqual(readdirSync(join(dir, "full")).sort(), readdirSync(join(dir, "current")).sort());
+    dual.targets["kindle-runtime"] = dual.targets.kindle;
+    assert.throws(() => verifyRelease(dual, next, key), /Engine mismatch/);
+    delete dual.targets["kindle-runtime"];
+    assert.throws(() => verifyRelease(dual, next, key), /Missing Kindle runtime signature/);
+    for (const name of ["kindle", "macos"]) write(name, all[name]);
     windows.writeUInt16LE(0xaa64, 68);
     write("windows.exe", windows);
     assert.throws(pack, /Wrong engine architecture/);

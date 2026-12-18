@@ -1,5 +1,5 @@
-// Format 1 only swaps the editor. The USB / AppKit bootstrap, supervisor and
-// vault schema are fixed. A future incompatible release requires a new bootstrap.
+// Legacy launchers authorize only the editor. The Kindle USB bootstrap adds
+// a separate signed runtime role, with independent state and rollback slots.
 use super::*;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
@@ -20,8 +20,28 @@ const PLATFORM: &str = if cfg!(feature = "kindle") {
     "macos"
 };
 const SLOT_EXE: &str = if cfg!(windows) { "folio.exe" } else { "folio" };
+pub fn runtime_updates() -> bool {
+    cfg!(feature = "kindle")
+        && std::env::var_os("FOLIO_BOOTSTRAP_PROTOCOL").as_deref()
+            == Some(std::ffi::OsStr::new("2"))
+}
+pub fn safe_mode() -> bool {
+    runtime_updates() && std::env::var_os("FOLIO_SAFE_MODE").is_some()
+}
+fn target() -> &'static str {
+    if runtime_updates() {
+        "kindle-runtime"
+    } else {
+        PLATFORM
+    }
+}
 fn dir() -> PathBuf {
-    root().join("updates")
+    let updates = root().join("updates");
+    if runtime_updates() {
+        updates.join("runtime-v1")
+    } else {
+        updates
+    }
 }
 fn path(file: &str) -> PathBuf {
     dir().join(file)
@@ -52,6 +72,11 @@ fn save(file: &Path, data: &impl Serialize) -> R<()> {
     Ok(())
 }
 fn lock() -> R<fs::File> {
+    let base = root().join("updates");
+    fs::create_dir_all(&base)?;
+    if !fs::symlink_metadata(&base)?.is_dir() {
+        return Err("Invalid updates folder".into());
+    }
     fs::create_dir_all(dir())?;
     if !fs::symlink_metadata(dir())?.is_dir() {
         return Err("Invalid updates directory".into());
@@ -75,7 +100,7 @@ struct Trust {
 fn trust() -> R<Trust> {
     // A user pin takes precedence, even when malformed. The original bootstrap
     // still needs the Worker origin in this file to verify and roll back slots.
-    let file = path("trust.json");
+    let file = root().join("updates/trust.json");
     let t: Trust = if file.try_exists()? {
         read(&file).map_err(|_| "Check updates/trust.json")?
     } else {
@@ -91,7 +116,7 @@ fn trust() -> R<Trust> {
     let url = url::Url::parse(&t.origin)?;
     let local = cfg!(any(
         all(windows, test),
-        all(target_os = "linux", not(feature = "kindle"))
+        all(target_os = "linux", any(test, not(feature = "kindle")))
     )) && url.scheme() == "http"
         && url.host_str() == Some("127.0.0.1");
     if !(local || url.scheme() == "https")
@@ -117,6 +142,7 @@ struct Release {
     size: u64,
     sha256: String,
     minimum_launcher: u32,
+    runtime_protocol: Option<u32>,
     minimum_sync_protocol: u32,
     data_schema: u32,
     rollback_compatible: bool,
@@ -147,7 +173,7 @@ impl Envelope {
         .verify(self.payload.as_bytes(), &STANDARD.decode(&self.signature)?)
         .map_err(|_| "Release signature rejected")?;
         let r: Release = serde_json::from_str(&self.payload)?;
-        if r.platform != PLATFORM
+        if r.platform != target()
             || build(&r.version) != Some(r.build)
             || r.channel
                 != if r.version.contains('-') {
@@ -165,7 +191,12 @@ impl Envelope {
         {
             return Err("Invalid release or wrong device".into());
         }
-        if r.minimum_launcher > 1
+        let compatible = if runtime_updates() {
+            r.minimum_launcher == 2 && r.runtime_protocol == Some(1)
+        } else {
+            r.minimum_launcher <= 1 && r.runtime_protocol.is_none()
+        };
+        if !compatible
             || r.minimum_sync_protocol > 1
             || r.data_schema != 1
             || !r.rollback_compatible
@@ -236,6 +267,14 @@ impl Prefs {
     fn load() -> R<Self> {
         if path("settings.json").try_exists()? {
             read(&path("settings.json"))
+        } else if runtime_updates() && root().join("updates/settings.json").try_exists()? {
+            // Inherit preferences once, never a cached check or editor state.
+            let old: Self = read(&root().join("updates/settings.json"))?;
+            Ok(Self {
+                manual: old.manual,
+                beta: old.beta,
+                ..Default::default()
+            })
         } else {
             Ok(Self::default())
         }
@@ -280,7 +319,9 @@ fn verify_binary(file: &Path, r: &Release) -> R<()> {
     }
     let mut h = [0; 20];
     fs::File::open(file)?.read_exact(&mut h)?;
-    let good = if cfg!(feature = "kindle") {
+    // The Linux simulation runs a signed native stub. All distributed
+    // Kindle builds require a 32-bit little-endian ARM ELF.
+    let good = if cfg!(all(feature = "kindle", not(test))) {
         &h[..6] == b"\x7fELF\x01\x01" && h[18..] == [40, 0]
     } else if cfg!(windows) {
         windows_x64(file)?
@@ -367,7 +408,7 @@ fn power() -> R<()> {
 // Only the original bootstrap selects a candidate. A trial has to render,
 // stay responsive, and finish a clean session before it replaces active.
 fn choose() -> R<Option<PathBuf>> {
-    if !dir().is_dir() {
+    if !dir().is_dir() && !(runtime_updates() && root().join("force-rollback").try_exists()?) {
         return Ok(None);
     }
     let _lock = lock()?;
@@ -376,7 +417,12 @@ fn choose() -> R<Option<PathBuf>> {
         // A newer full USB launcher or Mac bundle always wins over local slots.
         s = State {
             base: VERSION.into(),
-            notice: "New bundled editor installed".into(),
+            notice: if runtime_updates() {
+                "New USB version installed"
+            } else {
+                "New bundled editor installed"
+            }
+            .into(),
             ..Default::default()
         };
         s.store()?;
@@ -388,11 +434,21 @@ fn choose() -> R<Option<PathBuf>> {
         }
         s.pending = None;
         s.trial = None;
-        s.notice = "USB recovery · using previous editor".into();
+        s.notice = if runtime_updates() {
+            "USB recovery · using previous version"
+        } else {
+            "USB recovery · using previous editor"
+        }
+        .into();
         s.store()?;
         let _ = fs::remove_file(force);
     } else if s.trial.take().is_some() {
-        s.notice = "Interrupted trial · restored previous editor".into();
+        s.notice = if runtime_updates() {
+            "Interrupted trial · restored previous version"
+        } else {
+            "Interrupted trial · restored previous editor"
+        }
+        .into();
         s.store()?;
     } else if let Some(pending) = s.pending.clone() {
         if s.previous.as_ref() != Some(&pending) && power().is_err() {
@@ -405,7 +461,12 @@ fn choose() -> R<Option<PathBuf>> {
             return Ok(file);
         } else {
             s.pending = None;
-            s.notice = "Update damaged · kept current editor".into();
+            s.notice = if runtime_updates() {
+                "Update damaged · kept current version"
+            } else {
+                "Update damaged · kept current editor"
+            }
+            .into();
             s.store()?;
         }
     }
@@ -417,7 +478,12 @@ fn choose() -> R<Option<PathBuf>> {
         .take()
         .filter(|p| verified(p).is_ok())
         .unwrap_or_default();
-    s.notice = "Editor verification failed · restored safe copy".into();
+    s.notice = if runtime_updates() {
+        "Verification failed · restored safe copy"
+    } else {
+        "Editor verification failed · restored safe copy"
+    }
+    .into();
     s.store()?;
     verified(&s.active)
 }
@@ -427,7 +493,12 @@ pub fn select() -> Option<PathBuf> {
         None
     })
 }
+#[cfg(not(feature = "kindle"))]
 pub fn complete(ok: bool, ran: &Path) {
+    finish_session(ok, ran, false)
+}
+
+pub fn finish_session(ok: bool, ran: &Path, runtime_fault: bool) {
     if !dir().is_dir() {
         return;
     }
@@ -444,10 +515,32 @@ pub fn complete(ok: bool, ran: &Path) {
             };
             if ok && selected {
                 s.previous = Some(std::mem::replace(&mut s.active, slot));
-                s.notice = "Editor confirmed after a clean session".into();
+                s.notice = if runtime_updates() {
+                    "Kindle runtime confirmed after a clean session"
+                } else {
+                    "Editor confirmed after a clean session"
+                }
+                .into();
             } else {
-                s.notice = "Trial failed · restored previous editor".into();
+                s.notice = if runtime_updates() {
+                    "Trial not confirmed · restored previous version"
+                } else {
+                    "Trial failed · restored previous editor"
+                }
+                .into();
             }
+            s.store()?;
+            log(&s.notice);
+        } else if runtime_fault
+            && runtime_updates()
+            && !s.active.is_empty()
+            && ran == slot_path(&s.active).join(SLOT_EXE)
+        {
+            // Even a previously confirmed runtime can fail before startup
+            // or lose its supervisor. Verify the fallback on the next boot.
+            s.active = s.previous.take().unwrap_or_default();
+            s.pending = None;
+            s.notice = "Supervisor failed · returning to previous version".into();
             s.store()?;
             log(&s.notice);
         }
@@ -481,7 +574,12 @@ fn check(p: &mut Prefs) -> R<String> {
     p.checked = stamp();
     p.last = p.checked;
     Ok(if r.build <= build(VERSION).unwrap_or(0) {
-        "Your editor is up to date".into()
+        if runtime_updates() {
+            "Folio is up to date"
+        } else {
+            "Your editor is up to date"
+        }
+        .into()
     } else if r.version == p.skipped {
         "You skipped this release".into()
     } else {
@@ -554,6 +652,9 @@ fn stage(p: &Prefs, expected: &str) -> R<String> {
     Ok(s.notice)
 }
 pub fn job(args: &[String]) -> R<()> {
+    if safe_mode() {
+        return Err("Updates paused in safe mode".into());
+    }
     let _lock = lock()?;
     let mut p = Prefs::load()?;
     let result = match args.first().map(String::as_str) {

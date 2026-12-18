@@ -1,5 +1,15 @@
 use super::*;
 pub const LIMIT: usize = 12;
+pub const UNDO_X: f32 = 519.;
+pub const REDO_X: f32 = 572.;
+pub fn row_limit(menu: &str) -> usize {
+    // The five shortcuts and Settings stay on screen when paging through books.
+    if menu == "library" {
+        9
+    } else {
+        LIMIT
+    }
+}
 pub const KEYS: [&str; 4] = ["1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm,."];
 pub const BAR: Area = Area {
     x: 56.,
@@ -38,7 +48,7 @@ impl App {
         let folder = g.fit(&b.folder, 90., 17., FONT);
         let end = g.text(&folder, 72., 42., 17., FONT, 61);
         g.text("/", end + 12., 42., 18., FONT, 117);
-        let t = g.fit(&b.title, 335. - end, 17.3, BOLD);
+        let t = g.fit(&b.title, 398. - end, 17.3, BOLD);
         let right = g.text(&t, end + 33., 42., 17.3, BOLD, 39);
         g.hit(a(63., 7., end - 43., 58.), "library");
         g.hit(a(end + 23., 7., right - end - 17., 58.), "rename");
@@ -50,25 +60,20 @@ impl App {
             BLACK,
             "star",
         );
-        for (x, k, off) in [
-            (461., "undo-2", self.undo.is_empty()),
-            (508., "redo-2", self.redo.is_empty()),
+        for (x, k, cmd, off) in [
+            (UNDO_X, "undo-2", "undo", self.undo.is_empty()),
+            (REDO_X, "redo-2", "redo", self.redo.is_empty()),
         ] {
-            g.button(
-                k,
-                x,
-                36.5,
-                23.,
-                if off { 174 } else { BLACK },
-                if x == 461. { "undo" } else { "redo" },
-            )
+            g.button(k, x, 36.5, 23., if off { 174 } else { BLACK }, cmd)
         }
-        g.fill(a(537.7, 25., 0.8, 23.), 164);
-        let ask = a(557., 16., 121., 41.);
-        g.round(ask, 11., 90, 1.);
-        g.hit(ask.grow(4.), "ask");
-        g.icon("sparkles", 580., 37., 20., BLACK);
-        g.text("Ask Folio", 597., 42., 16., BOLD, BLACK);
+        g.fill(a(607., 24., 0.8, 25.), 164);
+        // A static progress indicator avoids continuous redraws on E Ink.
+        if self.library.sync_indicator {
+            g.round(a(624., 15., 43., 43.), 12., BLACK, 0.);
+            g.button("refresh-cw", 645.5, 36.5, 22., 255, "noop");
+        } else {
+            g.button("refresh-cw", 645.5, 36.5, 22., BLACK, "sync");
+        }
         g.button("ellipsis", 707., 36.5, 23., BLACK, "more");
         let bar = BAR;
         g.round(a(bar.x, bar.y + 2., bar.w, bar.h), 19., 196, 0.);
@@ -369,28 +374,47 @@ impl App {
                 }
                 "Trash"
             }
+            "settings" => {
+                row("folder-open", "PDFs & imports", "files");
+                row("file-text", "Obsidian vault", "vault");
+                row(
+                    "refresh-cw",
+                    if self.updates.badge() {
+                        "Sync & services  •"
+                    } else {
+                        "Sync & services"
+                    },
+                    "services",
+                );
+                let now = stamp();
+                let n = self
+                    .library
+                    .bin
+                    .records
+                    .values()
+                    .filter(|e| e.visible(now))
+                    .count();
+                row(
+                    "trash-2",
+                    &if n > 0 {
+                        format!("Trash  ·  {n}")
+                    } else {
+                        "Trash".into()
+                    },
+                    "trash",
+                );
+                "Settings"
+            }
             "library" | "search" | "stars" | "pick" => {
-                if self.menu == "library" {
-                    row("file-plus-2", "New notebook", "new");
-                    row("calendar-days", "Today", "today");
-                    row("search", "Search notebooks", "find");
-                    row("star", "Starred", "stars");
-                    row("list-checks", "Open tasks", "tasks");
-                    row("folder-open", "PDFs & imports", "files");
-                    row("file-text", "Obsidian vault", "vault");
-                    row(
-                        "refresh-cw",
-                        if self.updates.badge() {
-                            "Sync & services  •"
-                        } else {
-                            "Sync & services"
-                        },
-                        "services",
-                    );
-                }
                 let mut ids: Vec<_> = (0..self.books.len()).collect();
                 ids.sort_by_key(|&i| {
-                    (self.books[i].demo, std::cmp::Reverse(self.books[i].updated))
+                    let book = &self.books[i];
+                    (
+                        self.menu == "library" && !book.star,
+                        book.demo,
+                        std::cmp::Reverse(book.updated),
+                        &book.id,
+                    )
                 });
                 for i in ids {
                     let book = &self.books[i];
@@ -457,7 +481,7 @@ impl App {
                     ("grid-2x2", "Paper style", "paper"),
                     ("link-2", "Links & backlinks", "links"),
                     ("file-down", "Export PDF", "export"),
-                    ("refresh-cw", "Sync now", "sync"),
+                    ("sparkles", "Ask Folio", "ask"),
                     ("expand", "Focus mode", "focus"),
                     ("circle-help", "Shortcuts & gestures", "help"),
                     ("x", "Close Folio", "quit"),
@@ -533,7 +557,7 @@ impl App {
                 row(
                     "clock-3",
                     if self.sync {
-                        "Automatic · every five minutes"
+                        "On open, wake & every 5 min"
                     } else {
                         "Sync off · local notes only"
                     },
@@ -678,6 +702,7 @@ impl App {
                 "Quick guide"
             }
         };
+        let limit = row_limit(&self.menu);
         let supports = selection::supports(&self.menu);
         let row_keys: Vec<_> = rows.iter().map(|r| self.row_identity(&r.2)).collect();
         self.library.all = row_keys.iter().flatten().cloned().collect();
@@ -686,6 +711,7 @@ impl App {
         let wide = matches!(
             self.menu.as_str(),
             "library"
+                | "settings"
                 | "trash"
                 | "pick"
                 | "files"
@@ -703,8 +729,8 @@ impl App {
         let h = if wide {
             992.
         } else {
-            (rows.len().min(LIMIT) as f32 * 53. + 101.)
-                + if rows.len() > LIMIT || self.menu == "ask" {
+            (rows.len().min(limit) as f32 * 53. + 101.)
+                + if rows.len() > limit || self.menu == "ask" {
                     67.
                 } else {
                     0.
@@ -745,6 +771,10 @@ impl App {
             g.text(&g.fit(breadcrumb, 203., 14., FONT), 50., 27., 14., FONT, 78);
             g.text(&g.fit(label, 203., 21., BOLD), 50., 54., 21., BOLD, BLACK);
             g.hit(a(0., 0., 257., 70.), "vaultUp");
+        } else if self.menu == "settings" {
+            g.icon("chevron-left", 28., 37., 23., BLACK);
+            g.text("Settings", 52., 46., 23., BOLD, BLACK);
+            g.hit(a(0., 0., 200., 70.), "library");
         } else {
             g.text(&heading, left + 24., top + 46., 23., BOLD, BLACK);
         }
@@ -779,11 +809,32 @@ impl App {
         }
         g.button("x", left + w - 36., top + 37., 23., BLACK, "close");
         g.fill(a(left + 22., top + 72., w - 44., 0.8), 158);
-        for (i, (icon, label, cmd)) in rows.iter().skip(self.offset).take(LIMIT).enumerate() {
-            let y = top + 103. + 53. * i as f32;
-            if self.menu == "library" && i + self.offset == 8 {
-                g.fill(a(left + 22., y - 27., w - 44., 0.9), 155)
+        let first_row = if self.menu == "library" {
+            for (i, (icon, label, action)) in [
+                ("file-plus-2", "New notebook", "new"),
+                ("calendar-days", "Today", "today"),
+                ("search", "Search Notebooks", "find"),
+                ("star", "Starred", "stars"),
+                ("list-checks", "Open Tasks", "tasks"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let y = 103. + i as f32 * 53.;
+                let color = if choosing { 154 } else { BLACK };
+                g.icon(icon, 36., y, 21., color);
+                g.text(label, 65., y + 6., 17., FONT, color);
+                if !choosing {
+                    g.hit(a(6., y - 26., w - 12., 52.), action);
+                }
             }
+            g.fill(a(22., 348., w - 44., 0.9), 155);
+            382.
+        } else {
+            top + 103.
+        };
+        for (i, (icon, label, cmd)) in rows.iter().skip(self.offset).take(limit).enumerate() {
+            let y = first_row + 53. * i as f32;
             if cmd == "vaultTools" {
                 if choosing {
                     g.text("Choose files to move to Trash", 24., 109., 16., FONT, 74);
@@ -877,10 +928,17 @@ impl App {
                 g.icon("trash-2", 210., 363., 36., 78);
                 g.center("Trash is empty", 210., 419., 20., BOLD, 43);
             } else {
-                g.text("Nothing here yet", left + 24., top + 116., 17., FONT, 100);
+                g.text(
+                    "Nothing here yet",
+                    left + 24.,
+                    first_row + 13.,
+                    17.,
+                    FONT,
+                    100,
+                );
             }
         }
-        if rows.len() > LIMIT {
+        if rows.len() > limit {
             let y = if self.menu == "files" {
                 812.
             } else if supports {
@@ -891,8 +949,8 @@ impl App {
             g.center(
                 &format!(
                     "{} / {}",
-                    self.offset / LIMIT + 1,
-                    rows.len().div_ceil(LIMIT)
+                    self.offset / limit + 1,
+                    rows.len().div_ceil(limit)
                 ),
                 left + w / 2.,
                 y + 6.,
@@ -903,7 +961,7 @@ impl App {
             if self.offset > 0 {
                 g.button("chevron-left", left + 50., y, 22., BLACK, "lessRows")
             }
-            if self.offset + LIMIT < rows.len() {
+            if self.offset + limit < rows.len() {
                 g.button("chevron-right", left + w - 50., y, 22., BLACK, "moreRows")
             }
         }

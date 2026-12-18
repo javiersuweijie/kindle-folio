@@ -4,13 +4,29 @@ Folio 0.10.1 and newer check [GitHub Releases](https://github.com/javiersuweijie
 
 ## Install or update
 
-From 0.11.1, **Software updates → Close Folio** appears after a verified download and during the trial. Open Folio again to start the trial, then close normally to confirm it. If you are updating from an older editor, use **… → Close Folio** for the first exit. Kindle owners need the [0.11.1 USB launcher](../docs/INSTALL.md#install-and-check) for the Home redraw fix.
+Open **Sidebar → Settings → Sync & services → Software updates**. After a verified download, tap **Close Folio**, open it again for a trial and close normally to confirm. Older versions have **… → Close Folio**. For a Kindle launcher older than 0.12, [replace the USB script once](../docs/INSTALL.md#install-and-check) to receive launcher updates.
 
 - **New installation** — Follow the [Kindle, Mac or Windows installation guide](../docs/INSTALL.md). The GitHub installer includes the public verification key. A source build without an embedded key needs the publisher’s public `trust.json` in the data folder’s `updates/` directory.
 - **Already on 0.10.0** — Leave `updates/trust.json` in place. Once the maintainer has mirrored the migration release, open **Sidebar → Sync & services → Software updates**. Use **Stable → Check for updates → Download & install**. Wait for **Ready to try**, close normally, reopen and close once more to confirm the trial. If the old Worker is gone, install the full package manually.
 - **After migration** — Check the editor version and run **Service health**. The GitHub Releases row should say **Signature verified**. The old launcher can still verify installed slots and use the old Worker if you roll back. The new editor ignores the old Worker URL. An existing local key takes precedence over the embedded one. Keep `mcpOrigin` in that file if configured.
 
 Stable reads `releases/latest/download/manifest.json` without the GitHub API. Beta checks the 30 most recent releases for the highest published `vX.Y.Z-beta.N` prerelease and fetches that tag’s manifest. If none is present, choose Stable or wait for a new beta. A manual check may hit GitHub’s public rate limit. Downloads use the exact signed version’s `folio-kindle`, `folio-macos` or `Folio-Windows-x64.exe` asset. Windows uses the `windows-x64` manifest target and the same EXE for installation and updates. The downloaded EXE remains the launcher. It verifies each staged editor before running it from a separate slot. No GitHub account or token is required on devices.
+
+## Kindle launcher updates
+
+Each release from 0.12 ships one `folio-kindle` binary. Its two Ed25519 signatures in `manifest.json` cover the same file size and SHA-256 digest with different roles.
+
+| Signed target | Who can use it | What it starts |
+| --- | --- | --- |
+| `kindle`, minimum launcher 1 | Legacy installations | Editor only |
+| `kindle-runtime`, minimum launcher 2, runtime protocol 1 | New USB launcher | Supervisor, device checks, editor, driver and power handling |
+
+The launcher reads the same public key as before. It keeps runtime state and two slots under `updates/runtime-v1/`. It inherits the automatic-check preference and channel, leaving legacy slots alone. The release check needs the runtime signature. Until a supporting release is published, a newer USB build may report that the latest release has no signed Kindle runtime.
+
+1. The editor verifies the selected target, downloads to the inactive slot, checks its signature, architecture, size and digest, then stages the verified file. The running session keeps its current executable through sleep and wake.
+2. At launch the bundled bootstrap verifies the selected slot again and records a trial before starting it. A saved trial marker after an interruption causes a return to the prior version. Only a successful session with editor progress, confirmed panel handoff, released input and completed UI cleanup promotes the slot.
+3. The USB bootstrap watches the runtime separately. It allows 12 seconds for its first heartbeat and 20 seconds between later heartbeats while awake. A pending power transition with unreleased input has a shorter 2-second grace period. The inner supervisor retains its own editor watchdog. On supervisor failure, the USB copy replays the native UI ledger and the outer shell can retry recovery. A failed supervisor can also trigger a fallback after confirmation.
+4. Future runtimes must keep the recovery ledger, command arguments, release handshake and pen reset compatible with the USB copy. Changes to the bootstrap, public key format or recovery protocol require a full installation. Signed native code runs with Folio's device privileges. Protect the signing key and review runtime changes before publication.
 
 ## Publish a release
 
@@ -23,7 +39,7 @@ Stable reads `releases/latest/download/manifest.json` without the GitHub API. Be
 2. In GitHub **Settings → Secrets and variables → Actions → Variables**, set the **repository variable** `FOLIO_TRUST_JSON` to your existing public trust JSON. It can also be configured in the protected `folio-release` environment. The workflow checks the signing key against its `publicKey` field. Never put a private key or vault credentials in this variable.
 3. In the protected **folio-release** environment, set the **secret** `FOLIO_SIGNING_KEY` to the complete multiline contents of the original `signing.pem`. Keep the key private. Restrict release tags and require review for this environment. The publish job uses GitHub’s built-in token with `contents: write`. No Cloudflare credentials are used.
 4. Check that the version exceeds the installed and previously published versions on that channel. Update `Cargo.toml`, `Cargo.lock`, Mac Info.plist and release labels together. Describe each change in [the changelog](../CHANGELOG.md). Write up to five short lines in `updates-worker/changes.txt`. These appear on the device and as bullets on the GitHub release page. Run **Release Folio** manually to build and test without publishing. Manual tests in the official repository can use the public verification key shipped with 0.10.4 when the repository variable is absent. Only the protected release jobs use the private signing key.
-5. Push the matching tag on the reviewed commit, for example `v0.10.1`. The [workflow](../.github/workflows/release.yml) signs all three editors, verifies the public key, checks for earlier releases and publishes the installers, engines, `manifest.json` and `SHA256.txt`. Stable is marked Latest. Tags like `v0.10.2-beta.1` create prereleases. Keep the Latest designation for complete stable app releases. Use a higher version for changed bytes.
+5. Push the matching tag on the reviewed commit, for example `v0.12.0`. The [workflow](../.github/workflows/release.yml) signs all three editors and the Kindle runtime, verifies the public key, checks for earlier releases and publishes the installers, engines, `manifest.json` and `SHA256.txt`. Stable is marked Latest. Tags like `v0.10.2-beta.1` create prereleases. Keep the Latest designation for complete stable app releases. Use a higher version for changed bytes.
 
 ## Migrate existing Worker users
 
@@ -78,8 +94,8 @@ This generates the four files in `r2-upload/` without sending anything. Use that
 
 - Checks run at most daily while idle and connected. Manual checks are always available after setup. No automatic downloads. Choose **Download & install**, wait for **Ready to try**, close Folio normally, then reopen it. Keep Wi-Fi available while downloading. The Scribe needs at least 30% charge and the file size plus 64 MiB free.
 - The launcher verifies the editor again before starting it. A first session must render and close cleanly. A failed or interrupted trial returns to the previous editor on the next launch. A failed download never replaces the running editor. Retry it from the beginning.
-- To undo an installation, tap **Restore previous editor** twice and reopen Folio. If Folio will not start, close or restart the device, then place an empty `force-rollback` file directly in `folio/` on Kindle or the Folio data folder on Mac or Windows. Reopen Folio. This cancels a pending trial or restores the last working copy. For a forced return to the bundled editor, move the entire `updates/` folder aside while Folio is closed. Inspect `updates/update.log` and `folio-v2.log` before the next launch.
-- On a frozen Scribe, give the supervisor about 45 seconds. If needed, hold Power for about 40 seconds and release. Unsaved changes can be lost. Back up before trying new builds. Changes to the supervisor, AppKit host, launcher or notebook schema require a new full package. Incompatible formats are blocked. A software rollback does not revert notebook edits or restore deleted files.
+- For the 0.12 Kindle launcher, follow [safe mode and runtime rollback](../docs/INSTALL.md#recovery-and-removal). On desktop or older Kindle launchers, tap **Restore previous editor** twice and reopen Folio. If Folio will not start, close or restart the device, then place an empty `force-rollback` file directly in `folio/` on Kindle or the Folio data folder on Mac or Windows. Reopen Folio. This cancels a pending trial or restores the last working copy. For a forced return to the bundled editor, move the entire `updates/` folder aside while Folio is closed. Inspect `updates/update.log` and `folio-v2.log` before the next launch.
+- On a frozen Scribe, give the supervisor about 45 seconds. If needed, hold Power for about 40 seconds and release. Unsaved changes can be lost. Back up before trying new builds. Changes to the fixed USB recovery layer, desktop hosts or notebook schema require a new full package. Incompatible formats are blocked. A software rollback does not revert notebook edits or restore deleted files.
 
 ## Local verification
 

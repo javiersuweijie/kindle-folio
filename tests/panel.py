@@ -44,11 +44,11 @@ with TemporaryDirectory() as td:
                 n=wait(n)
                 send("key 15 0")
                 n=wait(n)
-                send("pen down 150 1318 0.5")
+                send("pen down 150 1088 0.5")
                 wait(n)
                 send("state")
                 assert '"selected":1' in proc.stdout.readline()
-                send("pen up 150 1318 0.5\nstate\nquit")
+                send("pen up 150 1088 0.5\nstate\nquit")
                 out=proc.communicate(timeout=10)
                 assert '"selected":1' in out[0],out
                 assert '"page":2' in out[0] and proc.returncode==0,out

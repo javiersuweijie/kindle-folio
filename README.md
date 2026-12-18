@@ -19,7 +19,13 @@ Choose `Folio-Kindle-Scribe.zip`, `Folio-Mac-M1.zip` or `Folio-Windows-x64.exe`.
 - **Windows** · [Install or build](docs/INSTALL.md#windows) on 64-bit Intel or AMD Windows 10 or 11. Open the EXE directly.
 - **Sync** · [Set up the optional WebDAV Worker](worker/README.md) to exchange notebooks, Markdown and PDFs through your own private Cloudflare R2 bucket.
 - **MCP server** · [Connect an MCP client to your synced library](mcp-worker/README.md) through a separate Cloudflare Worker at `/mcp`. OAuth grants read access by default. Editing notes and uploading PDFs require both enabling writes on the Worker and approving them during sign-in.
-- **Updates** · [Set up signed editor updates and rollback](updates-worker/README.md) through GitHub Releases. [Migrate an older update Worker](updates-worker/README.md#migrate-existing-worker-users) with one manual upload.
+- **Updates** · [Set up signed updates and rollback](updates-worker/README.md) through GitHub Releases. On Kindle, [install the 0.12 launcher once over USB](docs/INSTALL.md#install-and-check) to include the session supervisor in future updates. [Migrate an older update Worker](updates-worker/README.md#migrate-existing-worker-users) with one manual upload.
+
+## Finding notebooks
+
+The sidebar keeps **New notebook**, **Today**, **Search Notebooks**, **Starred** and **Open Tasks** above your notebooks. Starred notebooks come first. Swipe up or use the arrows to page through the list. **Settings** stays at the bottom for PDF imports, the Obsidian vault, sync and Trash.
+
+Tap the sync icon beside **…** to set up a connection or sync now. Once enabled, Folio syncs when you open the app, when you return from sleep and about every five minutes while open. If nothing changes, Folio stays quiet. Transfers, conflicts, skipped files and errors still produce a message. Open **… → Ask Folio** for handwriting and AI tools.
 
 ## Writing on a page
 
@@ -36,7 +42,7 @@ Select **T** and tap the page to type, or drag the pen to set a width. Tap exist
 1. **Move some handwriting.** Open *The creative loop*, choose the lasso beside the arrow and draw around a few words. Drag the selection, delete it or choose **Transcribe**. Review and edit the draft before replacing the ink.
 2. **Annotate a planner.** Import the [sample PDF](tests/Folio-One-Week.pdf). Tap a linked tab, highlight a line or write on the page. Zoom in to pan. **Reset** returns the page to its original position and scale.
 3. **Open the vault.** Choose **File → Show Folio Folder** on Mac or **File → Open Folio folder** on Windows. Open the `notes/` folder as a vault in Obsidian. Markdown indexes embed SVG or PNG previews without a plugin. Use **Open notebook** in Folio to edit the original strokes.
-4. **Recover a note.** Long-press a notebook to move it to Trash. Open **Sidebar → Trash** to restore it within 30 days. With sync enabled, both actions carry over to linked devices.
+4. **Recover a note.** Long-press a notebook to move it to Trash. Open **Sidebar → Settings → Trash** to restore it within 30 days. With sync enabled, both actions carry over to linked devices.
 
 ### Optional handwriting recognition
 

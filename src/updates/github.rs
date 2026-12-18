@@ -9,7 +9,10 @@ const MANIFEST: &str = "manifest.json";
 fn endpoint(t: &Trust, api: bool) -> String {
     // Same loopback-only host test harness as the original updater. Never
     // compiled into a Windows, Kindle or Mac release executable.
-    #[cfg(any(all(windows, test), all(target_os = "linux", not(feature = "kindle"))))]
+    #[cfg(any(
+        all(windows, test),
+        all(target_os = "linux", any(test, not(feature = "kindle")))
+    ))]
     if t.origin.starts_with("http://127.0.0.1") {
         return t.origin.clone();
     }
@@ -136,10 +139,11 @@ pub(super) fn latest(t: &Trust, beta: bool) -> R<(Envelope, Option<String>)> {
     };
     let path = format!("/{REPO}/releases/{prefix}/{MANIFEST}");
     let mut m: Manifest = json(get(t, &path, MANIFEST)?, 16384)?;
-    let env = m
-        .targets
-        .remove(PLATFORM)
-        .ok_or("Missing editor for this device")?;
+    let env = m.targets.remove(target()).ok_or(if runtime_updates() {
+        "This release has no signed Kindle runtime"
+    } else {
+        "Missing editor for this device"
+    })?;
     Ok((env, tag))
 }
 

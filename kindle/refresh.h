@@ -104,7 +104,7 @@ static int supported_pen(void){
 }
 static void start_updates(void){
     pen_file=getenv("FOLIO_PEN_MARKER");
-    if(supported_pen() && pen_file && access("pen-mode-off",F_OK)!=0)
+    if(supported_pen() && pen_file && !getenv("FOLIO_SAFE_MODE") && access("pen-mode-off",F_OK)!=0)
         fence.running=pthread_create(&fence.thread,NULL,watch_updates,NULL)==0;
     fprintf(stderr,"Folio Kindle: %s %s, handwriting mode %s\n",screen.device_name,
             screen.device_platform,fence.running?"available":"standard DU");

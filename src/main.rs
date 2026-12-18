@@ -25,6 +25,8 @@ mod panel;
 mod pdf;
 mod pdfsync;
 mod reset;
+#[cfg(any(feature = "kindle", test))]
+mod resume;
 mod selection;
 mod store;
 mod trash;
@@ -209,9 +211,10 @@ fn required<'a>(cfg: &'a Value, k: &str) -> R<&'a str> {
         .filter(|s| !s.is_empty() && !s.contains(['\n', '\r']))
         .ok_or_else(|| format!("Set {k} in folio.json").into())
 }
+const CONNECTION_FAILED: &str = "Connection failed · Check Wi-Fi, URL and clock";
 fn network(e: ureq::Error) -> Box<dyn std::error::Error> {
     let ureq::Error::Status(code, response) = e else {
-        return "Connection failed · Check Wi-Fi, URL and clock".into();
+        return CONNECTION_FAILED.into();
     };
     // Consume short error bodies without displaying server text or recording it.
     let _ = std::io::copy(&mut response.into_reader().take(2048), &mut std::io::sink());
@@ -394,6 +397,9 @@ pub struct Rect {
 }
 #[cfg(feature = "kindle")]
 mod device;
+#[cfg(all(feature = "kindle", test))]
+#[path = "../kindle/fixture.rs"]
+mod fixture;
 #[cfg(feature = "kindle")]
 #[path = "../kindle/supervisor.rs"]
 mod supervisor;
@@ -417,7 +423,8 @@ fn run() -> R<()> {
     let args: Vec<String> = std::env::args().collect();
     #[cfg(feature = "kindle")]
     match args.get(1).map(String::as_str) {
-        Some("--supervise") => std::process::exit(supervisor::run()),
+        Some("--bootstrap") => std::process::exit(supervisor::launch()),
+        Some("--runtime-v1") => std::process::exit(supervisor::run()),
         Some("--recover-ui") => std::process::exit(supervisor::emergency()),
         _ => (),
     }
@@ -471,11 +478,22 @@ fn run_panel(_args: &[String]) -> R<()> {
     }
     let mut app = App::new()?;
     let mut stream = std::io::BufReader::new(panel::input()?);
+    let mut first_frame = panel::live();
+    #[cfg(target_os = "macos")]
+    let mut wake = panel::WakeClock::default();
     use std::io::BufRead;
     while !app.quit {
         app.tick();
         if app.dirty {
             app.repaint()
+        }
+        if first_frame {
+            first_frame = false;
+            app.sync_on_open();
+        }
+        #[cfg(target_os = "macos")]
+        if panel::live() && wake.resumed() {
+            app.sync_on_open();
         }
         if panel::live() && !panel::ready(Some(&stream), 35) {
             continue;
@@ -551,7 +569,7 @@ impl App {
             "shot" => self.board.pix.save_png(&s[5..])?,
             "state" => println!(
                 "{}",
-                json!({"engine":updates::ENGINE,"brush":self.brush,"width":self.size,"title":self.b().title,"vault":self.vault.dir,"mdPage":self.vault.reader.page+1,"mdPages":self.vault.reader.pages.len(),"mdFile":if self.entry.mode=="md"{&self.entry.title}else{""},"mdCursor":self.entry.cursor,"page":self.b().pos+1,"pages":self.b().pages.len(),"items":self.b().items().len(),"web":self.pdf.as_ref().map(|p|&p.web),"links":self.pdf.as_ref().map(|p|&p.links),"menu":self.menu,"selected":self.library.selected.len(),"confirm":self.library.confirm,"pending":self.library.bin.outbox.len(),"status":self.msg,"lasso":self.lasso.bounds(),"lassoPanel":self.lasso.panel(self.view),"bookId":self.b().id,"dx":self.view.dx,"dy":self.view.dy,"zoom":self.view.z,"back":self.back.len()})
+                json!({"engine":updates::ENGINE,"brush":self.brush,"width":self.size,"title":self.b().title,"vault":self.vault.dir,"mdPage":self.vault.reader.page+1,"mdPages":self.vault.reader.pages.len(),"mdFile":if self.entry.mode=="md"{&self.entry.title}else{""},"mdCursor":self.entry.cursor,"page":self.b().pos+1,"pages":self.b().pages.len(),"items":self.b().items().len(),"web":self.pdf.as_ref().map(|p|&p.web),"links":self.pdf.as_ref().map(|p|&p.links),"menu":self.menu,"selected":self.library.selected.len(),"confirm":self.library.confirm,"pending":self.library.bin.outbox.len(),"status":self.msg,"syncing":self.library.sync_job,"lasso":self.lasso.bounds(),"lassoPanel":self.lasso.panel(self.view),"bookId":self.b().id,"dx":self.view.dx,"dy":self.view.dy,"zoom":self.view.z,"back":self.back.len()})
             ),
             _ => {}
         }

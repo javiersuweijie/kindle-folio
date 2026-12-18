@@ -21,7 +21,7 @@ def pixels(name):
     im=picture(name)
     return sum(im.crop((405,560,1440,1880)).histogram()[:110])
 def search(s):
-    return 'key 15 0\n'+tap(87,421)+tap(332,104)+paste(s)+'key 28 0\n'+tap(77,156)
+    return 'key 15 0\n'+tap(85,948)+tap(90,156)+tap(332,104)+paste(s)+'key 28 0\n'+tap(77,156)
 
 with TemporaryDirectory() as tmp:
     root=Path(tmp)

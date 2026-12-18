@@ -39,7 +39,11 @@ function releaseNotes(record) {
       `- **Windows x64** — [Download Folio for Windows](${download}/Folio-Windows-x64.exe). Save the file in a permanent folder and run it. No installer required.`,
     ] : []),
     "",
-    "**Already using Folio 0.10.1 or later?** Open **Sidebar → Sync & services → Software updates**. The raw editor files and manifest are for in-app updates.",
+    ...(record.targets["kindle-runtime"] ? [
+      "**Upgrading from a pre-0.12 Kindle launcher?** Replace Folio 2.sh via USB once to enable signed launcher updates. Keep your folio data folder. Older launchers still receive editor updates.",
+      "",
+    ] : []),
+    "**In-app updates** — Open **Settings → Sync & services → Software updates**. Leave the raw binaries and manifest to the updater.",
     "",
     `[Installation and recovery guide](${repo}/blob/${tag}/docs/INSTALL.md)`,
     "",

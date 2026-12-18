@@ -86,14 +86,14 @@ with tempfile.TemporaryDirectory() as tmp:
         print('PASS original PDF, annotated previews, private by default, active links, reverse editable ink and stable resync')
         confirm=tap(245,944)+tap(445,590)
         lib="key 15 0\n"
-        assert app(b,lib+tap(97,421)+tap(70,156)*2+tap(302,41)+tap(70,156)+confirm+"state\n")["pending"]==1
+        assert app(b,lib+tap(85,948)+tap(90,156)+tap(70,156)*2+tap(302,41)+tap(70,156)+confirm+"state\n")["pending"]==1
         app(b);app(a)
         for device in (a,b):
             assert not book(device).exists()
             assert not (device/"notes"/source).exists()
             for rel in [md,file,page,layer]:
                 assert (device/"notes/Archive"/rel).exists(),rel
-        assert app(b,lib+tap(85,946)+tap(65,103)+confirm+"state\n")["pending"]==1
+        assert app(b,lib+tap(85,948)+tap(90,262)+tap(65,103)+confirm+"state\n")["pending"]==1
         app(b);app(a)
         for device in (a,b):
             assert count(device)==2

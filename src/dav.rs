@@ -253,6 +253,7 @@ pub(super) fn probe(cfg: &Value) -> R<String> {
     }
     Ok("Connected. Choose Save & sync to exchange notes.".into())
 }
+pub(super) const UNCHANGED: &str = "Sent 0 · Received 0 · Review 0 · Skipped 0";
 pub(super) fn sync(cfg: &Value) -> R<String> {
     let mut dav = connect(cfg)?;
     let user = required(cfg, "username")?;
@@ -458,24 +459,24 @@ pub(super) fn sync(cfg: &Value) -> R<String> {
         state[&p] = json!({"hash":sum,"etag":current});
     }
     put(&cache, &serde_json::to_vec(&state)?)?;
+    let mut restored = false;
     if !layers.is_empty() {
         let _edit = file_lock(".folio-edit.lock")?;
         let _books = file_lock(".folio-books.lock")?;
         let file = root().join("folio-v2-mirror.json");
         let mut mirror = jsonfile(&file)?;
-        let mut changed = false;
         for wire in layers {
             if disputed.contains(&trash::identity(&wire)) || state[&wire]["hash"].as_str().is_none()
             {
                 continue;
             }
             if pdfsync::receive(&map, &wire, &mut mirror)? {
-                changed = true;
+                restored = true;
                 let id = layout::pdf_part(&wire).unwrap().0;
                 put(&root().join("pdf-reload").join(id), b"1")?;
             }
         }
-        if changed {
+        if restored {
             put(&file, &serde_json::to_vec(&mirror)?)?;
         }
     }
@@ -486,6 +487,14 @@ pub(super) fn sync(cfg: &Value) -> R<String> {
     }
     if trash_changed && conflicts == 0 && skipped == 0 {
         return Ok(format!("Trash synced · Sent {up} · Received {down}"));
+    }
+    if (up, down, conflicts, skipped) == (0, 0, 0, 0) {
+        return Ok(if restored {
+            "Notebook restored from vault"
+        } else {
+            UNCHANGED
+        }
+        .into());
     }
     Ok(format!(
         "Sent {up} · Received {down} · Review {conflicts} · Skipped {skipped}"

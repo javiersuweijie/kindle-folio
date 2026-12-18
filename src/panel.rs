@@ -106,3 +106,38 @@ pub fn ready(script: Option<&BufReader<File>>, timeout: i32) -> bool {
     // SAFETY: poll only touches this descriptor record. A hangup also wakes the reader to deliver EOF.
     unsafe { libc::poll(&mut f, 1, timeout.clamp(0, 40)) > 0 }
 }
+
+// Darwin's monotonic clock advances during system sleep, uptime does not.
+// Comparing the two avoids treating app stalls or wall-clock changes as
+// wakes. This works with existing AppKit hosts after an editor-only update.
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+pub struct WakeClock(Option<Duration>);
+
+#[cfg(target_os = "macos")]
+use std::time::Duration;
+
+#[cfg(target_os = "macos")]
+impl WakeClock {
+    pub fn resumed(&mut self) -> bool {
+        fn read(id: libc::clockid_t) -> Option<Duration> {
+            let mut t = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            };
+            // SAFETY: t is valid writable storage for the duration of the call.
+            (unsafe { libc::clock_gettime(id, &mut t) } == 0)
+                .then(|| Duration::new(t.tv_sec as u64, t.tv_nsec as u32))
+        }
+        let (Some(uptime), Some(elapsed)) = (
+            read(libc::CLOCK_UPTIME_RAW),
+            read(libc::CLOCK_MONOTONIC_RAW),
+        ) else {
+            return false;
+        };
+        let slept = elapsed.saturating_sub(uptime);
+        self.0
+            .replace(slept)
+            .is_some_and(|old| slept.saturating_sub(old) > Duration::from_millis(500))
+    }
+}

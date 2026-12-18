@@ -18,7 +18,7 @@ def tap(x, y):
 def type_text(s):
     return "paste " + s.encode().hex() + "\n"
 
-settings = "key 15 0\n" + tap(100, 474)
+settings = "key 15 0\n" + tap(85, 948) + tap(90, 209)
 local = settings + tap(130, 870)
 shared = settings + tap(130, 947)
 confirm = tap(503, 535)
@@ -184,7 +184,7 @@ with tempfile.TemporaryDirectory() as tmp:
         write(peer/"PDFs/local.pdf")
         app(peer,"key 49 1\n"+ink)
         # Leave a queued, unsent trash change.
-        trash="key 15 0\n"+tap(302,41)+tap(71,526)+tap(246,946)+tap(453,588)
+        trash="key 15 0\n"+tap(302,41)+tap(71,435)+tap(246,946)+tap(453,588)
         assert app(peer,trash)["pending"]>0
         before=read(scribe/link)
         live(scribe,erase_everywhere,"Shared vault and this device cleared")

@@ -58,8 +58,8 @@ with tempfile.TemporaryDirectory() as tmp:
                                   text=True,check=True,timeout=80,stdout=subprocess.PIPE)
             result=json.loads(editor.stdout)
             assert result["pending"]==1,result
-        delete=tap(102,421)+tap(302,41)+tap(71,156)
-        restore=tap(78,946)+tap(60,103)
+        delete=tap(85,948)+tap(90,156)+tap(302,41)+tap(71,156)
+        restore=tap(85,948)+tap(90,262)+tap(60,103)
         for origin,peer in [("Scribe","Desktop"),("Desktop","Scribe")]:
             choose(origin,delete)
             run(origin,"sync");run(peer,"sync")

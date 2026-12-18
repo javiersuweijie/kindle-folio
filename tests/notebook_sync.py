@@ -49,7 +49,7 @@ with tempfile.TemporaryDirectory() as tmp:
         def paste(t):
             return "paste "+t.encode().hex()+"\n"
         sidebar="key 15 0\n"
-        index=sidebar+tap(80,421)+tap(330,103)+paste("Workshop.md")+"key 28 0\n"+tap(70,156)
+        index=sidebar+tap(85,948)+tap(90,156)+tap(330,103)+paste("Workshop.md")+"key 28 0\n"+tap(70,156)
         new="key 49 1\n"+paste("Workshop")+"key 28 0\n"+ink(960)+"key 50 0\n"+ink(1060)
         previous=os.environ.get("FOLIO_PREVIOUS")
         old=[*scribe[:-1],previous] if previous else scribe
@@ -88,7 +88,7 @@ with tempfile.TemporaryDirectory() as tmp:
             else:
                 raise AssertionError(r)
             assert read(a)==read(b)
-            opened=ask(tap(60,527))
+            opened=ask(tap(60,435 if (b/"books/loop.json").exists() else 382))
             assert opened["bookId"]==uid and opened["items"]==2,opened
             assert ask(ink(1234))["items"]==3
             client.stdin.close()

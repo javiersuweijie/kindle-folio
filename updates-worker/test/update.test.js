@@ -84,7 +84,7 @@ test("channel isolation, signed manifests, history, binaries and read-only endpo
 
 const tap = (x, y) =>
   "touch down " + x * 2.5 + " " + y * 2.5 + "\ntouch up " + x * 2.5 + " " + y * 2.5 + "\n";
-const settings = "key 15 0\n" + tap(100, 474) + tap(100, 368);
+const settings = "key 15 0\n" + tap(85, 948) + tap(90, 209) + tap(100, 368);
 test(
   "native editor verifies updates, runs a trial, requests rollback and protects user data",
   { skip: !bin, timeout: 120000 },
@@ -261,10 +261,16 @@ test("publisher refuses damaged content and downgrades, resumes partial uploads 
     objects.set(path, opts.body);
     return new Response();
   };
-  const engines = { kindle: fixture, macos: fixture };
-  const r = release("1.0.0", fixture);
+  const runtime = Buffer.from("folio-kindle-runtime/1");
+  const engines = { kindle: runtime, macos: runtime };
+  const fullRelease = version => {
+    const record = release(version, runtime);
+    record.targets["kindle-runtime"] = envelope(pair.privateKey, "kindle-runtime", version, runtime, summary);
+    return record;
+  };
+  const r = fullRelease("1.0.0");
   await assert.rejects(
-    push(request, r, { ...engines, kindle: Buffer.from("wrong") }, pair.publicKey),
+    push(request, r, { ...engines, kindle: Buffer.concat([runtime, Buffer.from("wrong")]) }, pair.publicKey),
     /mismatch/,
   );
   await assert.rejects(push(request, r, engines, pair.publicKey), /503/);
@@ -272,10 +278,10 @@ test("publisher refuses damaged content and downgrades, resumes partial uploads 
   interrupt = false;
   await push(request, r, engines, pair.publicKey);
   await push(request, r, engines, pair.publicKey);
-  await assert.rejects(push(request, release("0.9.0", fixture), engines, pair.publicKey), /downgrade/);
-  await push(request, release("1.1.0-beta.1", fixture), engines, pair.publicKey);
+  await assert.rejects(push(request, fullRelease("0.9.0"), engines, pair.publicKey), /downgrade/);
+  await push(request, fullRelease("1.1.0-beta.1"), engines, pair.publicKey);
   assert.equal(JSON.parse(objects.get("channels/stable.json")).version, "1.0.0");
-  await push(request, release("1.1.0", fixture), engines, pair.publicKey);
+  await push(request, fullRelease("1.1.0"), engines, pair.publicKey);
   assert.equal(JSON.parse(objects.get("channels/stable.json")).version, "1.1.0");
 });
 

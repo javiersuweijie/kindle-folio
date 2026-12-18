@@ -12,6 +12,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "bootstrap.rs"]
+mod bootstrap;
+#[path = "wake.rs"]
+mod wake;
+pub use bootstrap::launch;
+use bootstrap::pulse;
+use wake::{may_resume, rearm};
+
 const APP: &str = "./native-v2/folio";
 const OFF: &str = "ui-suspension-off";
 const POWER: &str = "com.lab126.powerd";
@@ -90,7 +98,9 @@ fn compatible() -> bool {
         })
 }
 fn off() -> bool {
-    Path::new(OFF).try_exists().unwrap_or(true) || std::env::var_os("FOLIO_RECOVER").is_some()
+    crate::updates::safe_mode()
+        || Path::new(OFF).try_exists().unwrap_or(true)
+        || std::env::var_os("FOLIO_RECOVER").is_some()
 }
 // PDEATHSIG is armed before exec, so a parent crash during startup also
 // releases input. Never run a service command through a shell.
@@ -149,7 +159,19 @@ fn command(program: &str, args: &[&str], limit: u64) -> Option<String> {
     Some(result.trim().to_owned())
 }
 fn power() -> Option<String> {
-    command("lipc-get-prop", &["-s", POWER, "state"], 800).filter(|s| !s.is_empty())
+    let raw = command("lipc-get-prop", &["-s", POWER, "state"], 800)?;
+    // Some builds quote string properties. Never treat an unrecognized
+    // value as evidence that the device is awake.
+    let state = raw
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(&raw)
+        .trim();
+    ["active", "screenSaver", "readyToSuspend", "suspended"]
+        .into_iter()
+        .find(|v| v.eq_ignore_ascii_case(state))
+        .map(str::to_owned)
+        .or_else(|| (!raw.is_empty()).then(|| "unknown".to_owned()))
 }
 fn pillow() -> Option<bool> {
     match command("lipc-get-prop", &["-s", PILLOW, SWITCH], 500)?.as_str() {
@@ -521,9 +543,17 @@ impl Watcher {
         let boot = boot_delta();
         let child = fs::File::create(lock().join("notice")).ok().and_then(|f| {
             let mut c = Command::new("lipc-wait-event");
-            c.args(["-s", "0", POWER, "goingToScreenSaver,outOfScreenSaver"])
-                .stdout(f)
-                .stderr(Stdio::null());
+            // Register BOTH edges before taking the screen. Keep the same
+            // subscription alive through editor shutdown and native sleep.
+            c.args([
+                "-m",
+                "-s",
+                "0",
+                POWER,
+                "goingToScreenSaver,outOfScreenSaver",
+            ])
+            .stdout(f)
+            .stderr(Stdio::null());
             spawn(c).ok()
         });
         Self { child, boot }
@@ -557,7 +587,7 @@ impl Drop for Watcher {
     }
 }
 fn reset_pen() {
-    if has("pen-on") && command(APP, &["--reset-pen"], 900).is_some() {
+    if has("pen-on") && command(&runtime().to_string_lossy(), &["--reset-pen"], 900).is_some() {
         clear("pen-on");
         eprintln!("Recovery: reset hardware pen mode");
     }
@@ -587,11 +617,20 @@ pub fn emergency() -> i32 {
 const LIMITS: (u64, u64, u64) = (40_000, 15_000, 250);
 #[cfg(test)]
 const LIMITS: (u64, u64, u64) = (950, 650, 25);
-fn supervise(watcher: &mut Watcher, editor_path: &Path) -> i32 {
+fn supervise(
+    watcher: &mut Watcher,
+    editor_path: &Path,
+    resuming: bool,
+    return_allowed: &mut bool,
+) -> i32 {
     let state = power();
     // Give invalid / unsupported watcher invocations a chance to exit.
     thread::sleep(ms(80));
     let watched = watcher.alive() && !boundary();
+    if resuming && (!watched || state.as_deref() != Some("active") || !may_resume()) {
+        yield_screen();
+        return 0;
+    }
     if watcher.event()
         || state.as_deref().is_some_and(|s| s != "active")
         || (pin() && (state.is_none() || !watched))
@@ -601,6 +640,19 @@ fn supervise(watcher: &mut Watcher, editor_path: &Path) -> i32 {
         return 1;
     }
     let mut hybrid = watched && state.is_some() && compatible() && !off();
+    *return_allowed = watched && state.as_deref() == Some("active") && may_resume();
+    if !*return_allowed {
+        eprintln!(
+            "Power: automatic return unavailable ({})",
+            if !watched {
+                "power watcher unavailable"
+            } else if state.as_deref() != Some("active") {
+                "power state unknown"
+            } else {
+                wake::disabled_reason().unwrap_or("policy changed")
+            }
+        );
+    }
     eprintln!(
         "Supervisor armed: watcher={watched} active={} scribe={} fallback={} hybrid={hybrid}",
         state.is_some(),
@@ -626,7 +678,12 @@ fn supervise(watcher: &mut Watcher, editor_path: &Path) -> i32 {
     let mut yielded = None;
     let mut permit = false;
     let mut failed = false;
+    let mut last_pulse = Instant::now();
     let mut rc = loop {
+        if last_pulse.elapsed() >= ms(if cfg!(test) { 150 } else { 2000 }) {
+            pulse();
+            last_pulse = Instant::now();
+        }
         let status = match editor.try_wait() {
             Ok(value) => value,
             Err(_) => {
@@ -637,7 +694,7 @@ fn supervise(watcher: &mut Watcher, editor_path: &Path) -> i32 {
         let now = Instant::now();
         let lost = watched && !watcher.alive();
         let mut transition = watcher.event() || lost || stopping();
-        // If the one-shot utility is unavailable, use only the older
+        // If the event utility is unavailable, use only the older
         // framebuffer path and poll readable power state as a backup.
         if !watched && state.is_some() && probe.elapsed() >= ms(1500) && yielded.is_none() {
             probe = now;
@@ -666,6 +723,9 @@ fn supervise(watcher: &mut Watcher, editor_path: &Path) -> i32 {
         }
         let current = read("alive");
         if !current.is_empty() && current != beat {
+            if resuming && beat.is_empty() {
+                wake::report("Resumed editor reached its first frame");
+            }
             beat = current;
             last = now;
         }
@@ -798,6 +858,9 @@ fn supervise(watcher: &mut Watcher, editor_path: &Path) -> i32 {
                 ],
                 900,
             );
+            if rc == 0 && !watcher.event() && !boundary() {
+                mark("finished");
+            }
             if requested.is_some() {
                 eprintln!("Recovery: requested native Home redraw");
             } else {
@@ -809,20 +872,76 @@ fn supervise(watcher: &mut Watcher, editor_path: &Path) -> i32 {
     }
     rc
 }
+// The same verified executable owns device probing, editor, wake and pen
+// cleanup for the whole session. Emergency recovery runs from the USB copy.
+fn runtime() -> PathBuf {
+    #[cfg(test)]
+    return std::env::var_os("FOLIO_FIXTURE_EXE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| APP.into());
+    #[cfg(not(test))]
+    std::env::current_exe().unwrap_or_else(|_| APP.into())
+}
+
+fn snapshot(wake: bool) -> Option<()> {
+    pulse();
+    command(runtime().to_str()?, &["--check-device"], 3000)?;
+    if stopping() || (wake && (!may_resume() || boundary())) {
+        return None;
+    }
+    pulse();
+    let from = format!("if={}", system("/dev/fb0").display());
+    let to = format!("of={}", lock().join("panel").display());
+    command("dd", &[&from, &to, "bs=65536", "count=352"], 2500)?;
+    (fs::metadata(lock().join("panel")).ok()?.len() > 0).then_some(())
+}
+
 pub fn run() -> i32 {
-    if !setup() || has("owned") || !mark("armed") {
+    eprintln!("folio-kindle-runtime/1 Folio {}", env!("CARGO_PKG_VERSION"));
+    if !setup()
+        || has("owned")
+        || snapshot(false).is_none()
+        || fs::write("unclean-v2", b"running\n").is_err()
+        || !mark("armed")
+    {
         return 1;
     }
-    #[cfg(test)]
-    let editor = PathBuf::from(APP);
-    #[cfg(not(test))]
-    let editor = crate::updates::select().unwrap_or_else(|| PathBuf::from(APP));
-    let code = supervise(&mut Watcher::start(), &editor);
-    #[cfg(not(test))]
-    crate::updates::complete(
-        code == 0 && !read("alive").is_empty() && !has("owned") && !has("pen-on"),
-        &editor,
-    );
+    let editor = runtime();
+    let mut watcher = Watcher::start();
+    let mut resuming = false;
+    let code = loop {
+        pulse();
+        let mut allowed = false;
+        let code = supervise(&mut watcher, &editor, resuming, &mut allowed);
+        let clean = code == 0 && !read("alive").is_empty() && !has("owned") && !has("pen-on");
+        if !has("sleep") {
+            break code;
+        }
+        if !clean || !allowed || !has("released") || has("request") {
+            let reason = wake::disabled_reason().unwrap_or(if !allowed {
+                "listener or startup state unavailable"
+            } else if has("request") {
+                "close requested"
+            } else {
+                "incomplete editor handoff"
+            });
+            wake::report(&format!(
+                "Manual return · {reason} (exit={code}, clean={clean}, released={})",
+                has("released")
+            ));
+            break code;
+        }
+        let next = match rearm(&mut watcher) {
+            Ok(next) => next,
+            Err(reason) => {
+                wake::report(&format!("Manual return · {reason}"));
+                break code;
+            }
+        };
+        wake::report("Wake accepted · starting editor");
+        watcher = next;
+        resuming = true;
+    };
     if !has("owned") && !has("pen-on") {
         clear("armed");
     }

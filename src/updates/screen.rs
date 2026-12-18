@@ -31,6 +31,9 @@ impl Default for Screen {
 impl Screen {
     fn reload(&mut self) {
         self.confirm = false;
+        if safe_mode() {
+            return;
+        }
         self.configured = trust().is_ok();
         self.prefs = Prefs::load().unwrap_or_default();
         self.state = State::load().unwrap_or_default();
@@ -47,6 +50,9 @@ impl Screen {
                 .is_some_and(|r| self.prefs.skipped != r.version)
     }
     fn start(&mut self, action: &str) -> R<()> {
+        if safe_mode() {
+            return Err("Updates paused in safe mode".into());
+        }
         if !self.configured && action != "health" {
             return Err("Copy your public updates/trust.json file first".into());
         }
@@ -104,7 +110,12 @@ impl Screen {
                 let prev = s.previous.clone().ok_or("No previous editor")?;
                 // Verification runs in the bootstrap before launching the selected slot.
                 s.pending = Some(prev);
-                s.notice = "Previous editor selected for the next launch".into();
+                s.notice = if runtime_updates() {
+                    "Previous runtime selected for the next launch"
+                } else {
+                    "Previous editor selected for the next launch"
+                }
+                .into();
                 s.store()?;
             }
             "automatic" => {
@@ -243,6 +254,9 @@ impl App {
         if self.menu != "updates" {
             return Ok(());
         }
+        if safe_mode() {
+            return Err("Remove folio/safe-mode and reopen Folio".into());
+        }
         if self.updates.child.is_some() {
             return Err("Update in progress".into());
         }
@@ -272,8 +286,12 @@ impl App {
         g.text(
             &format!(
                 "Folio {VERSION}   ·   {}",
-                if cfg!(feature = "kindle") {
-                    "Kindle Scribe"
+                if safe_mode() {
+                    "Kindle Scribe · Safe mode"
+                } else if runtime_updates() {
+                    "Kindle Scribe · Runtime updates"
+                } else if cfg!(feature = "kindle") {
+                    "Editor only · update the launcher via USB"
                 } else if cfg!(windows) {
                     "Windows x64"
                 } else {
@@ -286,22 +304,53 @@ impl App {
             FONT,
             60,
         );
-        let busy = u.child.is_some();
+        let busy = u.child.is_some() || safe_mode();
         let pending = u.state.pending.as_ref();
         let trial = u.state.trial.is_some();
         let mut lines = vec![];
         let mut primary = Some(("Check for updates", "check"));
         let mut secondary = None;
-        let title = if trial {
+        let title = if safe_mode() {
+            primary = None;
+            lines.push("Running the recovery copy from your USB install.".into());
+            lines.push("Remove folio/safe-mode and reopen Folio to resume updates.".into());
+            "Updates paused".into()
+        } else if trial {
             primary = Some(("Close Folio", "quit"));
-            lines.push("Close Folio to keep this editor.".into());
+            lines.push(
+                if runtime_updates() {
+                    "Close Folio normally to keep this version."
+                } else {
+                    "Close Folio to keep this editor."
+                }
+                .into(),
+            );
             lines.push("An interrupted first session restores the previous version.".into());
-            "Trying the new editor".to_owned()
+            if runtime_updates() {
+                "Trying the new Kindle runtime"
+            } else {
+                "Trying the new editor"
+            }
+            .to_owned()
         } else if let Some(slot) = pending {
             primary = Some(("Close Folio", "quit"));
             secondary = Some(("Cancel update", "cancel"));
-            lines.push("Close Folio, then open it again to try this editor.".into());
-            lines.push("Your current editor is still available for recovery.".into());
+            lines.push(
+                if runtime_updates() {
+                    "Close and reopen to try the new launcher and editor."
+                } else {
+                    "Close Folio, then open it again to try this editor."
+                }
+                .into(),
+            );
+            lines.push(
+                if runtime_updates() {
+                    "The USB recovery copy stays available."
+                } else {
+                    "Your current editor is still available for recovery."
+                }
+                .into(),
+            );
             format!(
                 "Ready to try Folio {}",
                 u.state.name(slot).unwrap_or_default()
@@ -381,7 +430,13 @@ impl App {
         for (i, (label, value, cmd, on)) in [
             (
                 "Automatic checks",
-                if u.prefs.manual { "Off" } else { "Daily" },
+                if safe_mode() {
+                    "Paused"
+                } else if u.prefs.manual {
+                    "Off"
+                } else {
+                    "Daily"
+                },
                 "automatic",
                 !trial,
             ),
@@ -400,6 +455,8 @@ impl App {
             (
                 if u.confirm {
                     "Tap again to restore"
+                } else if runtime_updates() {
+                    "Restore previous runtime"
                 } else {
                     "Restore previous editor"
                 },
@@ -441,6 +498,9 @@ impl App {
         };
         for (i, line) in g.wrap(notice, 630., 16., FONT).iter().take(2).enumerate() {
             g.text(line, 54., 892. + i as f32 * 22., 16., FONT, 45);
+        }
+        if safe_mode() {
+            return;
         }
         g.text("Service health", 54., 960., 17., BOLD, BLACK);
         g.icon("chevron-right", 679., 954., 19., BLACK);
