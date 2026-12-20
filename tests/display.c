@@ -246,6 +246,50 @@ static void adaptive(void){
     session=NULL;
     puts("PASS clean adaptive schedule, clock, battery and search leaks, fast fallback, resume notice");
 }
+static int sleep_fd,card_closed,wake_during_map;
+static size_t card_bytes;
+int fbink_open(void){return 77;}
+int fbink_init(int fd,const FBInkConfig *restrict conf){
+    assert(fd==77&&conf->is_flashing&&conf->wfm_mode==WFM_GC16);return 0;
+}
+void fbink_get_state(const FBInkConfig *restrict conf,FBInkState *restrict out){
+    (void)conf;assert(out==&screen);
+}
+unsigned char *fbink_get_fb_pointer(int fd,size_t *size){
+    assert(fd==77);*size=card_bytes;
+    if(wake_during_map)assert(write(sleep_fd,"outOfScreenSaver\n",17)==17);
+    return framebuffer;
+}
+int fbink_close(int fd){assert(fd==77);card_closed++;return 0;}
+static void test_sleep_card(void){
+    FILE *f=tmpfile();assert(f);
+    sleep_fd=fileno(f);
+    assert(write(sleep_fd,"goingToScreenSaver 2\n",21)==21);
+    const int64_t boot=sleep_offset();
+    screen.screen_width=W;screen.screen_height=H;
+    screen.scanline_stride=W+12;screen.bpp=8;screen.inverted_grayscale=false;
+    memset(framebuffer,89,sizeof framebuffer);
+    memset(canvas,244,sizeof canvas);
+    canvas[W*H-1]=18;
+    unsigned prior=marker;
+    card_bytes=(W+12)*H-1;
+    assert(folio_sleep_card(canvas,sizeof canvas,sleep_fd,boot)<0);
+    card_bytes++;
+    assert(folio_sleep_card(canvas,sizeof canvas-1,sleep_fd,boot)<0);
+    assert(folio_sleep_card(canvas,sizeof canvas,sleep_fd,boot-500)<0);
+    screen.bpp=32;
+    assert(folio_sleep_card(canvas,sizeof canvas,sleep_fd,boot)<0);
+    screen.bpp=8;
+    assert(framebuffer[0]==89&&marker==prior);
+    assert(folio_sleep_card(canvas,sizeof canvas,sleep_fd,boot)==0);
+    assert(marker==prior+1&&framebuffer[0]==244&&framebuffer[W]==89);
+    assert(framebuffer[card_bytes-13]==18&&card_closed==3);
+    wake_during_map=1;framebuffer[0]=42;
+    assert(folio_sleep_card(canvas,sizeof canvas,sleep_fd,boot)<0);
+    assert(framebuffer[0]==42&&marker==prior+1&&card_closed==4);
+    fclose(f);
+    puts("PASS sleep card, padded framebuffer, short buffer, suspend gap and wake during FBInk setup");
+}
 int main(void){
     input_routing();
     events();
@@ -382,5 +426,6 @@ int main(void){
     canvas[W*H-1]=0;
     folio_display(canvas,W-1,H-1,1,1,0);
     assert(mem[b]==255 && region.x1==W && region.y1==H);
+    test_sleep_card();
     puts("PASS exclusive input, startup contacts, 40 clock changes, top strip recovery, sleep, handoff, batched input, tool transitions, dropped report, pressure, DU, fences, grayscale settle and launcher overwrites");
 }

@@ -46,6 +46,12 @@ If the connection fails, Folio retries after delays of 3, 10, 30 and 60 seconds.
 
 ### Sleep and wake
 
+**Sleeping message on Kindle** — With a 0.12 or newer USB launcher and runtime 0.12.4 or later, Folio can show **Sleeping** over your current notebook or annotated PDF. Toolbars disappear. Menus and text editors get a plain background. The temporary image stays in memory and never enters your vault.
+
+**Anyone nearby can read the page while the Scribe sleeps.** The feature defaults to on. To keep the Kindle wallpaper, open **Sidebar → Settings** and tap **Show page during sleep** to switch it off. You can also close Folio and create an empty file called `folio/sleep-card-off` over USB. Remove that file to turn the feature back on. Either choice leaves automatic return and wake sync unchanged.
+
+Folio submits one refresh after releasing input, restoring the native interface and confirming a standard screensaver on a supported first-generation Scribe without a PIN. It leaves Kindle’s wallpaper service running. The wallpaper may appear briefly or return if the firmware redraws it later. A missing event, failed check, quick wake, deep suspend, compatibility mode or disabled automatic return skips the refresh. Look for `Sleep: submitted Sleeping card` or `Sleep: keeping native screen` in `folio/folio-v2.log` before reopening manually. Only a device check can confirm what stayed on the screen.
+
 Folio leaves sleep and wake to Kindle’s power service. Starting in 0.12.1, one continuous listener records both events even if you wake the device while the editor is saving. The editor releases the pen, touch screen and display to Kindle on sleep. Home may appear briefly while Folio checks that the Scribe has woken and restarts the editor.
 
 On a recognized Scribe without a PIN, Folio requires a sleep event or a power transition confirmed by the sleeping state, followed by an explicit `outOfScreenSaver` event. It allows up to six seconds for the device to settle, checks for a stable active screen, verifies the hardware and takes a fresh screen backup. It never sends a synthetic power press or requests Home on this path. A timer, a kernel wake or an active state alone cannot trigger a return.

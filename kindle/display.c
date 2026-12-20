@@ -110,6 +110,40 @@ static int64_t sleep_offset(void){
     if(clock_gettime(CLOCK_BOOTTIME,&boot)!=0)return 0;
     return (int64_t)boot.tv_sec*1000+boot.tv_nsec/1000000-(int64_t)ms();
 }
+// One optional sleep image from the supervisor. Never initialize the editor,
+// open input devices or start the handwriting/update machinery here.
+static bool still_sleeping(int notice,int64_t boot){
+    char buf[512];
+    ssize_t n=pread(notice,buf,sizeof buf,0);
+    // Rust validated the payload. Reject an appended wake or partial line,
+    // including one received while the framebuffer was being mapped.
+    return n>=19 && n<(ssize_t)sizeof buf && buf[n-1]=='\n' &&
+        !memcmp(buf,"goingToScreenSaver",18) && !memchr(buf,'\n',n-1) &&
+        llabs(sleep_offset()-boot)<=200;
+}
+int folio_sleep_card(const uint8_t *data,size_t len,int notice,int64_t boot){
+    if(!data||len!=W*H||!still_sleeping(notice,boot))return -1;
+    int fd=fbink_open();
+    if(fd<0)return -1;
+    int rc=-1;
+    FBInkConfig card={.is_quiet=true,.is_flashing=true,.wfm_mode=WFM_GC16};
+    if(fbink_init(fd,&card)<0)goto done;
+    fbink_get_state(&card,&screen);
+    size_t stride=screen.scanline_stride,bytes=0;
+    if(!supported_pen()||screen.screen_width!=W||screen.screen_height!=H||
+       stride<W||stride>9216)goto done;
+    unsigned char *dst=fbink_get_fb_pointer(fd,&bytes);
+    if(!dst||bytes<stride*H||!still_sleeping(notice,boot))goto done;
+    for(size_t y=0;y<H;y++){
+        if(y%128==0&&!still_sleeping(notice,boot))goto done;
+        memcpy(dst+y*stride,data+y*W,W);
+    }
+    // Do not block the wake listener waiting on a suspended display driver.
+    if(still_sleeping(notice,boot))rc=fbink_refresh(fd,0,0,W,H,&card);
+done:
+    fbink_close(fd);
+    return rc;
+}
 static bool power_notice(void){
     char path[256],line[80]={0};
     struct stat st;

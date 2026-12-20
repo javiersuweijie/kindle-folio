@@ -2,6 +2,12 @@
 
 [Download the latest release](https://github.com/javiersuweijie/kindle-folio/releases/latest) · [Installation and recovery](docs/INSTALL.md)
 
+## 0.12.4 · A quieter sleep screen on Kindle
+
+- **See where you left off** — When a supported Scribe without a PIN goes to sleep, Folio shows a small **Sleeping** message over your notebook or PDF. Open menus and text editors get a plain background.
+- **Keep notes private** — The page is visible to anyone nearby by default. Turn off **Settings → Show page during sleep** to keep the Kindle wallpaper and still return to Folio on wake.
+- **Native sleep and unlock** — Kindle still controls sleep. Folio leaves the screen to Kindle when it detects a PIN, a quick wake or an unrecognized screensaver. [Check compatibility and recovery](docs/INSTALL.md#sleep-and-wake).
+
 ## 0.12.3 · Smoother lasso moves
 
 - **Drag with the pen or a finger** — The Scribe shows a live black-and-white preview, then restores grayscale when you lift. If the display falls behind, Folio shows the latest position as soon as it can.

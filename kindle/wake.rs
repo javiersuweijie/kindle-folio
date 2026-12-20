@@ -90,9 +90,14 @@ fn asleep(state: Option<&str>) -> bool {
     matches!(state, Some("screenSaver" | "readyToSuspend" | "suspended"))
 }
 
-fn wait_for_wake(watcher: &mut Watcher, events: &fs::File) -> Outcome<Edges> {
+fn wait_for_wake(
+    watcher: &mut Watcher,
+    events: &fs::File,
+    mut card: Option<fs::File>,
+) -> Outcome<Edges> {
     let start = Instant::now();
     let mut slept = false;
+    let mut sleep_at = None;
     let mut probe = start;
     let mut active_since = None;
     let mut last_pulse = start;
@@ -146,6 +151,19 @@ fn wait_for_wake(watcher: &mut Watcher, events: &fs::File) -> Outcome<Edges> {
             }
             probe = Instant::now();
         }
+        // Wait for the native wallpaper to settle. Continue handling wake
+        // edges throughout this interval. No input grabs or periodic repairs.
+        if card.is_some() && slept {
+            let elapsed = sleep_at.get_or_insert_with(Instant::now).elapsed();
+            if elapsed >= ms(if cfg!(test) { 100 } else { 500 }) {
+                if let Some(frame) = card.take() {
+                    match present_card(watcher, events, frame) {
+                        Ok(()) => eprintln!("Sleep: submitted Sleeping card"),
+                        Err(why) => eprintln!("Sleep: keeping native screen ({why})"),
+                    }
+                }
+            }
+        }
         // Only the in-memory session file is checked between probes. Linux
         // stops this loop during suspend. No alarms or powerd writes.
         thread::sleep(ms(if cfg!(test) {
@@ -158,10 +176,10 @@ fn wait_for_wake(watcher: &mut Watcher, events: &fs::File) -> Outcome<Edges> {
     }
 }
 
-pub(super) fn rearm(old: &mut Watcher) -> Outcome<Watcher> {
+pub(super) fn rearm(old: &mut Watcher, card: Option<fs::File>) -> Outcome<Watcher> {
     policy()?;
     let events = fs::File::open(lock().join("notice")).map_err(|_| "missing event file")?;
-    let pair = wait_for_wake(old, &events)?;
+    let pair = wait_for_wake(old, &events, card)?;
     policy()?;
     // The old listener keeps its original open file even after unlink. Watch
     // both subscriptions through preflight so no intervening sleep is lost.
@@ -232,4 +250,90 @@ pub(super) fn rearm(old: &mut Watcher) -> Outcome<Watcher> {
     check(&mut next)?;
     eprintln!("Power: wake confirmed, starting a fresh guarded editor");
     Ok(next)
+}
+
+// The editor's otherwise unused stdin carries an anonymous file descriptor.
+// No new files in the USB bootstrap's session directory, even on SIGKILL.
+// memfd allocates no page storage until the editor has released its inputs.
+pub(super) fn card_input(cmd: &mut Command, card: &mut Option<fs::File>) -> Stdio {
+    use std::os::fd::FromRawFd;
+    let fd = unsafe { libc::memfd_create(c"folio-sleep".as_ptr(), libc::MFD_CLOEXEC) };
+    if fd >= 0 {
+        // SAFETY: memfd_create returned a fresh, owned descriptor.
+        let file = unsafe { fs::File::from_raw_fd(fd) };
+        if let Ok(input) = file.try_clone() {
+            cmd.env("FOLIO_SLEEP_CARD", "1");
+            *card = Some(file);
+            return input.into();
+        }
+    }
+    eprintln!("Sleep: anonymous frame storage unavailable");
+    Stdio::null()
+}
+
+fn plain_screensaver(modules: &str) -> bool {
+    // Fail closed for missing, truncated or ad-supported Blanket module lists.
+    modules.len() < 1024
+        && !modules.contains("ad_screensaver")
+        && modules
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|name| name == "screensaver")
+}
+
+fn present_card(watcher: &mut Watcher, events: &fs::File, frame: fs::File) -> Outcome<()> {
+    const SIZE: usize = (crate::W * crate::H) as usize;
+    if !crate::resume::card_enabled() || frame.metadata().map(|m| m.len()).ok() != Some(SIZE as u64)
+    {
+        return Err("disabled or incomplete card");
+    }
+    // Returning to the editor can also use a button and powerd state.
+    // Drawing during sleep requires the explicit sleep edge, every time.
+    let mut eligible = || -> Outcome<()> {
+        policy()?;
+        if !watcher.alive()
+            || (boot_delta() - watcher.boot).abs() > 200
+            || edges(events)? != Edges::Sleep
+        {
+            return Err("power transition");
+        }
+        Ok(())
+    };
+    eligible()?;
+    let modules = command("lipc-get-prop", &["-s", "com.lab126.blanket", "load"], 450);
+    if !modules.as_deref().is_some_and(plain_screensaver) {
+        return Err("standard screensaver unconfirmed");
+    }
+    let mut bytes = vec![0; SIZE];
+    frame
+        .read_exact_at(&mut bytes, 0)
+        .map_err(|_| "frame read failed")?;
+    drop(frame);
+    // A quick wake, PIN change, lost listener or deep suspend wins even
+    // if it arrived during a blocking property query.
+    if power().as_deref() != Some("screenSaver") {
+        return Err("not in screensaver state");
+    }
+    eligible()?;
+    #[cfg(test)]
+    return fs::write(system("/dev/fb0"), bytes).map_err(|_| "test display failed");
+    #[cfg(not(test))]
+    {
+        use std::os::fd::AsRawFd;
+        extern "C" {
+            fn folio_sleep_card(data: *const u8, len: usize, notice: i32, boot: i64) -> i32;
+        }
+        // SAFETY: both the full 8-bit frame and listener fd live through the call.
+        if unsafe {
+            folio_sleep_card(
+                bytes.as_ptr(),
+                bytes.len(),
+                events.as_raw_fd(),
+                watcher.boot,
+            )
+        } != 0
+        {
+            return Err("display unavailable or transition changed");
+        }
+        Ok(())
+    }
 }

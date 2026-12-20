@@ -59,6 +59,63 @@ pub fn restore(app: &mut App) {
     }
 }
 
+#[cfg(feature = "kindle")]
+pub fn card_enabled() -> bool {
+    !root().join("sleep-card-off").try_exists().unwrap_or(true)
+}
+
+#[cfg(feature = "kindle")]
+pub fn toggle_card() -> R<()> {
+    let path = root().join("sleep-card-off");
+    if card_enabled() {
+        fs::File::create_new(path)?;
+    } else {
+        fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+// Rebuild only the saved page, never a framebuffer screenshot. This keeps
+// keyboards, service credentials and transient selection previews out.
+#[cfg(feature = "kindle")]
+fn sleep_frame(app: &mut App) -> &[u8] {
+    let g = &mut app.board;
+    if app.menu.is_empty() && app.reset_job.is_none() {
+        g.page(&app.books[app.idx], app.pdf.as_ref(), app.view);
+    } else {
+        g.clear(BG);
+    }
+    let card = a(273., 460., 198., 72.);
+    g.round(a(card.x, card.y + 3., card.w, card.h), 16., BLACK, 0.);
+    g.round(card, 16., 255, 0.);
+    g.round(card, 16., BLACK, 1.8);
+    // Crescent and a four-point star, in physical black and white.
+    g.dot(316., 496., 12., BLACK);
+    g.dot(321., 491., 10.8, 255);
+    g.line(325., 483., 325., 491., 1.9, BLACK);
+    g.line(321., 487., 329., 487., 1.9, BLACK);
+    g.dot(325., 487., 1.8, BLACK);
+    g.center("Sleeping", 391., 503., 24., BOLD, BLACK);
+    g.grayscale()
+}
+
+#[cfg(feature = "kindle")]
+pub fn prepare_card(app: &mut App) {
+    use std::os::{fd::AsFd, unix::fs::FileExt};
+    // Only the signed, matching supervisor supplies an anonymous RAM file.
+    // Input is already released. No FBInk calls or persistent image files.
+    if std::env::var_os("FOLIO_SLEEP_CARD").is_none() || !card_enabled() {
+        return;
+    }
+    let result = std::io::stdin()
+        .as_fd()
+        .try_clone_to_owned()
+        .and_then(|fd| fs::File::from(fd).write_all_at(sleep_frame(app), 0));
+    if let Err(e) = result {
+        eprintln!("Sleep: could not prepare card: {e}");
+    }
+}
+
 #[cfg(test)]
 #[test]
 fn restores_only_same_book_page_and_revision() {
@@ -129,5 +186,71 @@ fn sleep_during_a_stroke() -> R<()> {
     wake.sync_on_open();
     assert_eq!(wake.open_sync_retry, Some(0));
     assert!(wake.due <= Instant::now());
+    Ok(())
+}
+
+#[cfg(all(feature = "kindle", test))]
+#[test]
+fn sleep_card_uses_only_the_page() -> R<()> {
+    const CHILD: &str = "FOLIO_CARD_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        use std::os::fd::FromRawFd;
+        let dir = std::env::temp_dir().join(format!("folio-card-{}", unique()));
+        fs::create_dir(&dir)?;
+        let fd = unsafe { libc::memfd_create(c"test-frame".as_ptr(), libc::MFD_CLOEXEC) };
+        assert!(fd >= 0);
+        let frame = unsafe { fs::File::from_raw_fd(fd) };
+        let status = Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "resume::sleep_card_uses_only_the_page",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("FOLIO_ROOT", &dir)
+            .env("FOLIO_SLEEP_CARD", "1")
+            .env_remove("FOLIO_PANEL")
+            .stdin(frame.try_clone()?)
+            .status()?;
+        fs::remove_dir_all(dir)?;
+        assert!(status.success());
+        assert_eq!(frame.metadata()?.len(), (W * H) as u64);
+        return Ok(());
+    }
+
+    let mut app = App::new()?;
+    app.action("settings")?;
+    app.repaint();
+    assert!(app
+        .board
+        .hits
+        .iter()
+        .any(|(_, action)| action == "sleepCard"));
+    app.action("sleepCard")?;
+    assert!(!card_enabled());
+    prepare_card(&mut app);
+    assert_eq!(fs::metadata("/proc/self/fd/0")?.len(), 0);
+    app.action("sleepCard")?;
+    assert!(card_enabled());
+    app.action("close")?;
+    let rows = W as usize * 1000;
+    let page = sleep_frame(&mut app);
+    assert!(page[..rows].iter().any(|&v| v < 50));
+    assert!(page[rows..page.len() - rows].iter().any(|&v| v < 50));
+    if let Ok(path) = std::env::var("FOLIO_TEST_CARD_PNG") {
+        app.board.preview_png(&path)?;
+    }
+    app.show("edit");
+    app.board.clear(0);
+    let card = sleep_frame(&mut app);
+    assert!(card[..rows].iter().all(|&v| v == BG));
+    assert!(card[card.len() - rows..].iter().all(|&v| v == BG));
+    assert!(card[rows..card.len() - rows].iter().any(|&v| v < 50));
+    app.show("");
+    app.import(Path::new("tests/Folio-One-Week.pdf"))?;
+    assert!(app.pdf.is_some());
+    let frame = sleep_frame(&mut app);
+    assert!(frame[..rows].iter().any(|&v| v < 80));
+    prepare_card(&mut app);
     Ok(())
 }

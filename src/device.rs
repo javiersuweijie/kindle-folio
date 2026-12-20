@@ -164,6 +164,9 @@ pub fn run() -> R<()> {
         app.finish()?;
         contact?;
         crate::resume::save(&app);
+        if !first {
+            crate::resume::prepare_card(&mut app);
+        }
         Ok(())
     } else {
         let result = app.finish();

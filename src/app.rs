@@ -1295,6 +1295,8 @@ impl App {
             "close" => self.show(""),
             "quit" => self.quit = true,
             #[cfg(feature = "kindle")]
+            "sleepCard" => resume::toggle_card()?,
+            #[cfg(feature = "kindle")]
             "refreshPanel" => {
                 self.show("");
                 device::request_refresh();

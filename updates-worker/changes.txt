@@ -1,3 +1,3 @@
-Lasso selections follow your pen or finger as you drag.
-Busy pages and PDF annotations move more smoothly.
-Lift to restore full grayscale. Undo restores the original ink.
+Kindle Scribe shows a Sleeping message over your notebook or PDF on supported devices without a PIN.
+Your page stays visible by default. Turn off Show page during sleep in Settings for the Kindle wallpaper.
+Kindle still handles sleep and PIN entry. Automatic return and wake sync work as before.

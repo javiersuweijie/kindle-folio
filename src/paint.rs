@@ -90,20 +90,7 @@ impl Board {
             h: y1 - y,
         };
         if from_canvas {
-            for row in y..y1 {
-                let start = (row * W + x) as usize;
-                let end = (row * W + x1) as usize;
-                for (out, c) in self.gray[start..end]
-                    .iter_mut()
-                    .zip(self.pix.data()[4 * start..4 * end].chunks_exact(4))
-                {
-                    *out = if c[0] == c[1] && c[1] == c[2] {
-                        c[0]
-                    } else {
-                        ((c[0] as u16 * 77 + c[1] as u16 * 150 + c[2] as u16 * 29) >> 8) as u8
-                    };
-                }
-            }
+            self.convert(rect);
         }
         overlay(&mut self.gray);
         panel::publish(&self.gray, W, H, rect);
@@ -111,6 +98,32 @@ impl Board {
         device::publish(&self.gray, rect, mode);
         #[cfg(not(feature = "kindle"))]
         let _ = mode;
+    }
+    #[cfg(feature = "kindle")]
+    pub fn grayscale(&mut self) -> &[u8] {
+        self.convert(Rect {
+            x: 0,
+            y: 0,
+            w: W,
+            h: H,
+        });
+        &self.gray
+    }
+    fn convert(&mut self, rect: Rect) {
+        for row in rect.y..rect.y + rect.h {
+            let start = (row * W + rect.x) as usize;
+            let end = start + rect.w as usize;
+            for (out, c) in self.gray[start..end]
+                .iter_mut()
+                .zip(self.pix.data()[4 * start..4 * end].chunks_exact(4))
+            {
+                *out = if c[0] == c[1] && c[1] == c[2] {
+                    c[0]
+                } else {
+                    ((c[0] as u16 * 77 + c[1] as u16 * 150 + c[2] as u16 * 29) >> 8) as u8
+                };
+            }
+        }
     }
     pub fn preview_png(&self, path: &str) -> R<()> {
         image::save_buffer_with_format(

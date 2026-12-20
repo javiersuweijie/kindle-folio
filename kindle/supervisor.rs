@@ -104,7 +104,10 @@ fn off() -> bool {
 }
 // PDEATHSIG is armed before exec, so a parent crash during startup also
 // releases input. Never run a service command through a shell.
-fn spawn(mut c: Command) -> io::Result<Child> {
+fn spawn(c: Command) -> io::Result<Child> {
+    spawn_with_input(c, Stdio::null())
+}
+fn spawn_with_input(mut c: Command, input: Stdio) -> io::Result<Child> {
     let parent = unsafe { libc::getpid() };
     unsafe {
         c.pre_exec(move || {
@@ -115,7 +118,7 @@ fn spawn(mut c: Command) -> io::Result<Child> {
             Ok(())
         });
     }
-    c.stdin(Stdio::null()).spawn()
+    c.stdin(input).spawn()
 }
 fn terminate(child: &mut Child) {
     if child.try_wait().ok().flatten().is_some() {
@@ -617,11 +620,17 @@ pub fn emergency() -> i32 {
 const LIMITS: (u64, u64, u64) = (40_000, 15_000, 250);
 #[cfg(test)]
 const LIMITS: (u64, u64, u64) = (950, 650, 25);
+#[derive(Default)]
+struct Handoff {
+    allowed: bool,
+    card: Option<fs::File>,
+}
+
 fn supervise(
     watcher: &mut Watcher,
     editor_path: &Path,
     resuming: bool,
-    return_allowed: &mut bool,
+    handoff: &mut Handoff,
 ) -> i32 {
     let state = power();
     // Give invalid / unsupported watcher invocations a chance to exit.
@@ -640,8 +649,8 @@ fn supervise(
         return 1;
     }
     let mut hybrid = watched && state.is_some() && compatible() && !off();
-    *return_allowed = watched && state.as_deref() == Some("active") && may_resume();
-    if !*return_allowed {
+    handoff.allowed = watched && state.as_deref() == Some("active") && may_resume();
+    if !handoff.allowed {
         eprintln!(
             "Power: automatic return unavailable ({})",
             if !watched {
@@ -664,7 +673,12 @@ fn supervise(
     }
     let mut cmd = Command::new(editor_path);
     cmd.arg("--device");
-    let Ok(mut editor) = spawn(cmd) else {
+    let input = if handoff.allowed {
+        wake::card_input(&mut cmd, &mut handoff.card)
+    } else {
+        Stdio::null()
+    };
+    let Ok(mut editor) = spawn_with_input(cmd, input) else {
         eprintln!("Editor: spawn failed");
         return 1;
     };
@@ -870,6 +884,10 @@ fn supervise(
             eprintln!("Recovery: skipping Home redraw at power boundary");
         }
     }
+    // Never submit a late frame after a slow save or service recovery.
+    if yielded.is_some_and(|at| at.elapsed() > ms(2500)) {
+        handoff.card = None;
+    }
     rc
 }
 // The same verified executable owns device probing, editor, wake and pen
@@ -911,14 +929,14 @@ pub fn run() -> i32 {
     let mut resuming = false;
     let code = loop {
         pulse();
-        let mut allowed = false;
-        let code = supervise(&mut watcher, &editor, resuming, &mut allowed);
+        let mut handoff = Handoff::default();
+        let code = supervise(&mut watcher, &editor, resuming, &mut handoff);
         let clean = code == 0 && !read("alive").is_empty() && !has("owned") && !has("pen-on");
         if !has("sleep") {
             break code;
         }
-        if !clean || !allowed || !has("released") || has("request") {
-            let reason = wake::disabled_reason().unwrap_or(if !allowed {
+        if !clean || !handoff.allowed || !has("released") || has("request") {
+            let reason = wake::disabled_reason().unwrap_or(if !handoff.allowed {
                 "listener or startup state unavailable"
             } else if has("request") {
                 "close requested"
@@ -931,7 +949,7 @@ pub fn run() -> i32 {
             ));
             break code;
         }
-        let next = match rearm(&mut watcher) {
+        let next = match rearm(&mut watcher, handoff.card) {
             Ok(next) => next,
             Err(reason) => {
                 wake::report(&format!("Manual return · {reason}"));

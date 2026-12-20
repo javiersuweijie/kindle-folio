@@ -386,6 +386,12 @@ impl App {
                     },
                     "services",
                 );
+                #[cfg(feature = "kindle")]
+                if resume::card_enabled() {
+                    row("eye", "Show page during sleep · On", "sleepCard");
+                } else {
+                    row("eye-off", "Show page during sleep · Off", "sleepCard");
+                }
                 let now = stamp();
                 let n = self
                     .library
