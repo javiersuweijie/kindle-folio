@@ -577,7 +577,7 @@ impl Board {
     }
     pub fn page(&mut self, b: &Book, pdf: Option<&pdf::Paper>, v: View) {
         self.paper(b, pdf, v);
-        self.ink(b.items(), v);
+        b.page().paint(self, v);
         if !b.is_pdf() {
             self.mat(v, SHEET)
         }

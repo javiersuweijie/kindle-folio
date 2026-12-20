@@ -46,13 +46,15 @@ If the connection fails, Folio retries after delays of 3, 10, 30 and 60 seconds.
 
 ### Sleep and wake
 
-**Sleeping message on Kindle** — With a 0.12 or newer USB launcher and runtime 0.12.4 or later, Folio can show **Sleeping** over your current notebook or annotated PDF. Toolbars disappear. Menus and text editors get a plain background. The temporary image stays in memory and never enters your vault.
+On a first-generation Scribe with a recognized 5.16–5.19 firmware version, Folio can show **Sleeping** over your notebook or annotated PDF. Toolbars disappear. Menus and text editors get a plain background. The sleep image stays in memory and never enters the vault.
 
-**Anyone nearby can read the page while the Scribe sleeps.** The feature defaults to on. To keep the Kindle wallpaper, open **Sidebar → Settings** and tap **Show page during sleep** to switch it off. You can also close Folio and create an empty file called `folio/sleep-card-off` over USB. Remove that file to turn the feature back on. Either choice leaves automatic return and wake sync unchanged.
+**Anyone nearby can read the page while the Scribe sleeps.** The feature defaults to on. To use the Kindle wallpaper, switch off **Sidebar → Settings → Show page during sleep** or close Folio and create an empty file called `folio/sleep-card-off` over USB. Remove the file to turn it back on. Either choice leaves automatic return and wake sync unchanged.
 
-Folio submits one refresh after releasing input, restoring the native interface and confirming a standard screensaver on a supported first-generation Scribe without a PIN. It leaves Kindle’s wallpaper service running. The wallpaper may appear briefly or return if the firmware redraws it later. A missing event, failed check, quick wake, deep suspend, compatibility mode or disabled automatic return skips the refresh. Look for `Sleep: submitted Sleeping card` or `Sleep: keeping native screen` in `folio/folio-v2.log` before reopening manually. Only a device check can confirm what stayed on the screen.
+Folio watches Kindle’s sleep events and the physical power button. The button stays available to Kindle. After saving ink and releasing input, Folio checks that the native power service reports screensaver mode, the standard screensaver is present and the device has no PIN. During a verified handoff the supervisor can keep the native renderers it paused under watchdog protection. Kindle still handles suspend, wake and unlocking.
 
-Folio leaves sleep and wake to Kindle’s power service. Starting in 0.12.1, one continuous listener records both events even if you wake the device while the editor is saving. The editor releases the pen, touch screen and display to Kindle on sleep. Home may appear briefly while Folio checks that the Scribe has woken and restarts the editor.
+Folio submits the sleep image early and checks the framebuffer again roughly 0.55 and 1.55 seconds after detecting sleep. Only a changed image triggers a repair. A later wallpaper refresh can still win. A PIN, an unknown screensaver, compatibility mode, a rapid wake, deep sleep before drawing or an uncertain power state leaves the display to Kindle. Home can appear briefly while Folio checks the wake event and restarts the editor.
+
+To diagnose a wallpaper issue, save `folio/folio-v2.log` before reopening manually. Look for `UI: guarded sleep display armed`, `Sleep: submitted Sleeping card`, `Sleep: repaired Sleeping card` or `Sleep: keeping native screen` and the surrounding `Power:` lines. These are reports from software. Check the actual screen after a few seconds.
 
 On a recognized Scribe without a PIN, Folio requires a sleep event or a power transition confirmed by the sleeping state, followed by an explicit `outOfScreenSaver` event. It allows up to six seconds for the device to settle, checks for a stable active screen, verifies the hardware and takes a fresh screen backup. It never sends a synthetic power press or requests Home on this path. A timer, a kernel wake or an active state alone cannot trigger a return.
 
@@ -122,7 +124,7 @@ Install Python 3 and Pillow. On Linux and macOS the host build runs the editor w
 
 ```sh
 cargo build --locked --release
-for suite in sidebar shapes lasso editor markdown international pdf_view eink trash vault open_sync
+for suite in sidebar shapes layers lasso editor markdown international pdf_view eink trash vault open_sync
 do
   python3 "tests/$suite.py" target/release/folio || exit 1
 done
@@ -138,4 +140,6 @@ export FOLIO_BIN="$PWD/target/release/folio"
 ```
 
 
-On Linux, run `python3 tests/launcher.py "build/documents/Folio 2.sh"` and `python3 tests/runtime_update.py` with Cargo, a C compiler and Node.js 24. The tests run the real bootstrap, session manager and update code with mock hardware, locally generated signing keys and a loopback release server. Verify responsiveness, screen refresh, input release and PIN behavior separately on your Scribe.
+On Linux, build the Kindle renderer for the host with `cargo build --locked --release --features kindle`. Use `python3 tests/pan_preview.py target/release/folio` to exercise zoomed notebook and PDF panning against an emulated panel.
+
+Run `python3 tests/launcher.py "build/documents/Folio 2.sh"` and `python3 tests/runtime_update.py` with Cargo, a C compiler and Node.js 24. The tests run the real bootstrap, session manager and update code with mock hardware, locally generated signing keys and a loopback release server. Verify responsiveness, screen refresh, input release and PIN behavior separately on your Scribe.

@@ -124,7 +124,11 @@ case "$*" in
 "com.lab126.powerd battLevel") echo 90 ;;
 "-s com.lab126.powerd state") [ "$CASE" != unknown ] && cat sys/state ;;
 "-s com.lab126.blanket load")
-  [ -e session/released ] && [ ! -e session/owned ] && [ ! -e session/pen-on ] || exit 10
+  if [ ! -e session/released ] && [ "$CASE" = card ];then
+    echo 'splash screensaver lowbatt'
+    exit 0
+  fi
+  [ -e session/released ] && [ ! -e session/pen-on ] || exit 10
   case "$CASE" in
     cardMissing) exit 1;;
     cardAds) echo 'splash ad_screensaver screensaver';;
@@ -418,36 +422,67 @@ def card_test(d,case,guard):
         for cycle in range(2 if case=='card' else 1):
             await_condition(lambda:(session/'quiet').exists(),'card editor')
             editor=(d/'editorpid').read_text()
+            if case=='card':
+                assert state(children['awesome'].pid)=='T' and 'guarded sleep display armed' in log()
             if case=='cardOff':(d/'sleep-card-off').touch()
             panel.write_text('WALLPAPER')
             put(d/'sys/state','readyToSuspend' if case=='cardDeep' else 'screenSaver')
-            if not cycle:(session/'power').touch()
-            if case!='cardButton':put(d/'event','goingToScreenSaver 2')
-            await_condition(lambda:log().count('Sleep: ')>cycle,'card decision')
-            assert (session/'released').exists() and not (session/'owned').exists()
-            assert all(state(c.pid)!='T' for c in children.values())
-            assert not (d/'home-log').exists()
-            if case=='card':
+            if not cycle:put(session/'power','button' if case=='cardButton' else '')
+            if case=='cardDelayed':put(d/'sys/state','active')
+            if case not in ('cardButton','cardUnverified'):put(d/'event','goingToScreenSaver 2')
+            if case=='cardDelayed':
+                await_condition(lambda:'screensaver confirmed' in log(),'first event before power state')
+                time.sleep(.09)
+                assert panel.read_text()=='WALLPAPER'
+                put(d/'sys/state','screenSaver')
+            await_condition(lambda:log().count('Sleep: submitted')+log().count('Sleep: keeping')>cycle,'card decision')
+            assert (session/'released').exists() and not (d/'home-log').exists()
+            if case in ('card','cardButton','cardLatePin','cardCrash','cardLateWake','cardDelayed'):
                 assert log().count('submitted Sleeping')==cycle+1
                 assert panel.read_bytes()==b'Z'*(1860*2480)
-                # A later stock repaint must win. No sleep repaint loop.
-                panel.write_text('NATIVE')
-                time.sleep(.26)
-                assert panel.read_text()=='NATIVE'
+                assert (session/'owned').exists() and state(children['statusbar'].pid)=='T'
+                if case=='cardLateWake':
+                    # Native power can change before the corresponding event.
+                    put(d/'sys/state','active')
+                    panel.write_text('AWAKE')
+                    await_condition(lambda:not (session/'owned').exists(),'power changed before repair')
+                    assert panel.read_text()=='AWAKE'
+                if case=='cardCrash':
+                    os.kill(int((d/'supervisorpid').read_text()),signal.SIGKILL)
+                    assert proc.wait(timeout=8)!=0
+                    assert not session.exists() and all(state(c.pid)!='T' for c in children.values())
+                    assert (d/'sys/pillow').read_text().strip()=='enabled'
+                    print("PASS",case,flush=True)
+                    return
+                if case=='cardLatePin':
+                    put(d/'sys/var/local/system/userpasswdenabled','1')
+                    panel.write_text('PIN')
+                    await_condition(lambda:not (session/'owned').exists(),'PIN recovery')
+                    assert panel.read_text()=='PIN'
+                if case=='card':
+                    for repair in range(2):
+                        panel.write_text('NATIVE')
+                        await_condition(lambda:log().count('repaired Sleeping')==2*cycle+repair+1,'repair')
+                        assert panel.read_bytes()==b'Z'*(1860*2480)
+                    panel.write_text('AFTER WINDOW')
+                    time.sleep(.26)
+                    assert panel.read_text()=='AFTER WINDOW'
             else:
+                assert not (session/'owned').exists()
+                assert all(state(c.pid)!='T' for c in children.values())
                 assert panel.read_text()=='WALLPAPER' and 'submitted Sleeping' not in log()
-            if case!='cardButton':(d/'event').unlink()
+            if case not in ('cardButton','cardUnverified'):(d/'event').unlink()
             panel.write_text('UNLOCK')
             put(d/'sys/state','active')
             if case!='cardRace':put(d/'wake-event','outOfScreenSaver')
-            if case=='cardPin':
+            if case in ('cardPin','cardLatePin'):
                 assert proc.wait(timeout=5)==0 and panel.read_text()=='UNLOCK'
                 assert not (d/'home-log').exists()
                 break
             await_condition(lambda:(session/'quiet').exists() and (d/'editorpid').read_text()!=editor,'card wake')
             assert panel.read_text()=='DRAWN' and (session/'panel').read_text()=='UNLOCK'
             (d/'wake-event').unlink()
-        if case!='cardPin':
+        if case not in ('cardPin','cardLatePin'):
             (d/'close').touch()
             assert proc.wait(timeout=5)==0 and panel.read_text()=='HOME'
         assert not session.exists() and not (d/'unclean-v2').exists()
@@ -475,7 +510,7 @@ if __name__=="__main__":
                 raise
         for case in ('burst','burstSleep'):
             burst_test(root/case,case,guard)
-        for case in ('card','cardMissing','cardAds','cardPin','cardRace','cardOff','cardDeep','cardShort','cardButton'):
+        for case in ('card','cardMissing','cardAds','cardPin','cardRace','cardOff','cardDeep','cardShort','cardButton','cardUnverified','cardLatePin','cardCrash','cardLateWake','cardDelayed'):
             try:card_test(root/case,case,guard)
             except Exception:
                 print(case,(root/case/'folio-v2.log').read_text())

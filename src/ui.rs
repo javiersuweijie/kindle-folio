@@ -4,7 +4,9 @@ pub const UNDO_X: f32 = 519.;
 pub const REDO_X: f32 = 572.;
 pub fn row_limit(menu: &str) -> usize {
     // The five shortcuts and Settings stay on screen when paging through books.
-    if menu == "library" {
+    if menu == "more" {
+        14
+    } else if menu == "library" {
         9
     } else {
         LIMIT
@@ -183,6 +185,7 @@ impl App {
         g.hit(a(573., 941., 101., 50.), "links");
         g.fill(a(679., 955., 0.7, 20.), 166);
         g.button("maximize", 707., 965., 20., 54, "focus");
+        self.rail.draw(g, b);
         if let Some(i) = self.sel {
             if let Some(o) = b.items().get(i) {
                 let r = self.view.rect(o.rect);
@@ -215,6 +218,7 @@ impl App {
                 },
             );
             match self.menu.as_str() {
+                "layerUpgrade" | "layerDelete" => self.layer_confirmation(),
                 "inkWait" | "inkReview" => self.transcript_modal(),
                 "reader" => self.render_markdown(),
                 "edit" if self.entry.mode == "md" => self.md_keyboard(),
@@ -437,7 +441,7 @@ impl App {
                             .contains(&self.query)
                     {
                         if let Some(j) = book.pages.iter().position(|p| {
-                            p.items.iter().any(|o| {
+                            p.visible().any(|o| {
                                 o.kind != "art" && o.text.to_lowercase().contains(&self.query)
                             })
                         }) {
@@ -492,6 +496,13 @@ impl App {
                     ("circle-help", "Shortcuts & gestures", "help"),
                     ("x", "Close Folio", "quit"),
                 ] {
+                    if cmd == "help" && b.pdf.is_empty() {
+                        if b.layered {
+                            row("grid-2x2", "Show layers", "showLayers")
+                        } else {
+                            row("grid-2x2", "Upgrade to layers", "upgradeLayers")
+                        }
+                    }
                     if cmd != "paper" || !b.is_pdf() {
                         row(icon, label, cmd)
                     }
@@ -587,7 +598,7 @@ impl App {
                 row("plus", "Add task here", "task");
                 for (i, b) in self.books.iter().enumerate() {
                     for (j, p) in b.pages.iter().enumerate() {
-                        for o in &p.items {
+                        for o in p.visible() {
                             if o.kind == "task" && !o.done {
                                 row(
                                     "square",
@@ -672,8 +683,7 @@ impl App {
                 row("plus", "Add page", "add");
                 for (i, p) in b.pages.iter().enumerate() {
                     let t = p
-                        .items
-                        .iter()
+                        .visible()
                         .find(|o| matches!(o.kind.as_str(), "text" | "heading" | "task"))
                         .map(|o| o.text.lines().next().unwrap_or(""))
                         .unwrap_or("");
@@ -1057,14 +1067,17 @@ impl App {
     }
     fn keyboard(&mut self) {
         let reset = self.reset_form();
-        if reset {
+        let layer = self.entry.mode == "layerName";
+        if layer {
+            self.layer_keyboard();
+        } else if reset {
             self.reset_header();
         } else {
             self.draw_input();
         }
         let g = &mut self.board;
         let e = &self.entry;
-        if !reset {
+        if !reset && !layer {
             g.button("x", 38., 38., 24., BLACK, "close");
             let t = g.fit(&e.title, 362., 21., BOLD);
             g.text(&t, 78., 45., 21., BOLD, BLACK);
@@ -1134,7 +1147,7 @@ impl App {
             if reset {
                 (576., 155., "Cancel", "close")
             } else {
-                (576., 155., "Return", "return")
+                (576., 155., if layer { "Save" } else { "Return" }, "return")
             },
         ] {
             g.round(a(x, 922., w, 55.), 9., 80, 1.);

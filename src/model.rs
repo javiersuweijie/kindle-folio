@@ -201,14 +201,76 @@ impl Item {
     }
 }
 #[derive(Clone, Serialize, Deserialize, Default)]
+pub struct Layer {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    pub items: Vec<Item>,
+}
+impl Layer {
+    pub fn label(&self) -> &str {
+        if self.name.is_empty() {
+            "Original"
+        } else {
+            &self.name
+        }
+    }
+}
+fn zero(n: &usize) -> bool {
+    *n == 0
+}
+#[derive(Clone, Serialize, Deserialize, Default)]
 pub struct Page {
     #[serde(default)]
     pub pdf: Option<usize>,
-    pub items: Vec<Item>,
+    // Preserve the original items key and wire format for flat notebooks.
+    #[serde(flatten)]
+    pub base: Layer,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<Layer>,
+    #[serde(default, skip_serializing_if = "zero")]
+    pub active: usize,
+}
+impl Page {
+    pub fn layer(&self, i: usize) -> &Layer {
+        if i == 0 {
+            &self.base
+        } else {
+            &self.layers[i - 1]
+        }
+    }
+    pub fn layer_mut(&mut self, i: usize) -> &mut Layer {
+        if i == 0 {
+            &mut self.base
+        } else {
+            &mut self.layers[i - 1]
+        }
+    }
+    pub fn stack(&self) -> impl Iterator<Item = &Layer> {
+        std::iter::once(&self.base).chain(&self.layers)
+    }
+    pub fn visible(&self) -> impl Iterator<Item = &Item> {
+        self.stack().filter(|l| !l.hidden).flat_map(|l| &l.items)
+    }
+    pub fn paint(&self, g: &mut Board, v: View) {
+        for l in self.stack().filter(|l| !l.hidden) {
+            g.ink(&l.items, v)
+        }
+    }
+    pub fn upgrade(&mut self) {
+        self.layers.push(Layer {
+            name: "Ink".into(),
+            ..Default::default()
+        });
+        self.active = 1;
+    }
 }
 #[derive(Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Book {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub layered: bool,
     pub demo: bool,
     pub id: String,
     pub title: String,
@@ -263,11 +325,21 @@ impl Book {
         }
         put(&path, &serde_json::to_vec(self)?)
     }
+    pub fn page(&self) -> &Page {
+        &self.pages[self.pos]
+    }
+    pub fn page_mut(&mut self) -> &mut Page {
+        &mut self.pages[self.pos]
+    }
+    pub fn writable(&self) -> bool {
+        !self.page().layer(self.page().active).hidden
+    }
     pub fn items(&self) -> &[Item] {
-        &self.pages[self.pos].items
+        &self.page().layer(self.page().active).items
     }
     pub fn items_mut(&mut self) -> &mut Vec<Item> {
-        &mut self.pages[self.pos].items
+        let i = self.page().active;
+        &mut self.page_mut().layer_mut(i).items
     }
     // Older versions allowed ink anywhere on the canvas. Offer a reversible
     // fit on the affected page instead of rewriting notebooks on open.
@@ -289,6 +361,13 @@ impl Book {
             || !b.pdf.is_empty() && !dav::safe(&b.pdf)
             || b.pages.is_empty()
             || b.pos >= b.pages.len()
+            || (b.layered && !b.pdf.is_empty())
+            || b.pages.iter().any(|p| {
+                p.active > p.layers.len()
+                    || (!b.layered && (!p.layers.is_empty() || p.base.hidden))
+                    || p.stack()
+                        .any(|l| l.name.chars().count() > 32 || l.name.contains(['\r', '\n']))
+            })
         {
             return Err("Invalid notebook".into());
         }

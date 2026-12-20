@@ -8,11 +8,11 @@ const SPIN: Area = Area {
     w: 68.,
     h: 68.,
 };
-const POP_W: f32 = 320.;
+const POP_W: f32 = 502.;
 impl Lasso {
-    pub fn panel(&self, v: View) -> Option<Area> {
+    pub fn panel(&self, v: View, right: f32) -> Option<Area> {
         let r = v.rect(self.bounds()?).grow(10.);
-        let x = (r.x + r.w / 2. - POP_W / 2.).clamp(14., 730. - POP_W);
+        let x = (r.x + r.w / 2. - POP_W / 2.).clamp(14., right - POP_W);
         let y = if r.y >= 151. {
             r.y - 68.
         } else {
@@ -84,31 +84,79 @@ impl Board {
     }
 }
 impl App {
+    pub fn lasso_panel(&self) -> Option<Area> {
+        let right = if self.b().layered && !self.focus && !self.rail.collapsed {
+            624.
+        } else {
+            730.
+        };
+        self.lasso.panel(self.view, right)
+    }
     pub fn draw_group(&mut self) {
+        if let Some((x, y)) = self.paste_target {
+            let right = if self.b().layered && !self.focus && !self.rail.collapsed {
+                624.
+            } else {
+                730.
+            };
+            let u = (x - 83.).clamp(14., right - 166.);
+            let v = if y < 160. {
+                y + 22.
+            } else {
+                (y - 80.).min(792.)
+            };
+            let g = &mut self.board;
+            g.hit(SHEET, "deselect");
+            g.dot(x, y, 8., BLACK);
+            g.dot(x, y, 6., 255);
+            g.dot(x, y, 3., BLACK);
+            card(g, a(u, v, 166., 58.), 14.);
+            g.round(a(u + 5., v + 5., 108., 48.), 10., BLACK, 0.);
+            g.icon("copy", u + 26., v + 29., 19., 255);
+            g.text("Paste", u + 46., v + 35., 17., BOLD, 255);
+            g.hit(a(u, v, 114., 58.), "inkPaste");
+            g.button("x", u + 139., v + 29., 20., BLACK, "deselect");
+            return;
+        }
         let Some(r) = self.lasso.bounds() else {
             return;
         };
+        let panel = self.lasso_panel();
         let g = &mut self.board;
         outline(g, self.view.rect(r));
         if !self.menu.is_empty() {
             return;
         }
-        let Some(panel) = self.lasso.panel(self.view) else {
+        let Some(panel) = panel else {
             return;
         };
         let (x, y) = (panel.x, panel.y);
         card(g, panel, 14.);
         g.hit(panel, "noop");
-        for dx in [157., 268.] {
+        for dx in [187., 451.] {
             g.fill(a(x + dx, y + 13., 0.8, 28.), 159)
         }
-        g.icon("sparkles", x + 25., y + 27., 21., BLACK);
-        g.text("Transcribe", x + 44., y + 33., 17., BOLD, BLACK);
-        g.hit(a(x, y, 157., 54.), "inkTranscribe");
-        g.icon("trash-2", x + 180., y + 27., 20., BLACK);
-        g.text("Delete", x + 199., y + 33., 17., BOLD, BLACK);
-        g.hit(a(x + 158., y, 109., 54.), "inkDelete");
-        g.button("x", x + 294., y + 27., 21., BLACK, "deselect");
+        for (at, width, icon, label, cmd) in [
+            (0., 98., "copy", "Copy", "inkCopy"),
+            (98., 89., "", "Cut", "inkCut"),
+            (187., 151., "sparkles", "Transcribe", "inkTranscribe"),
+            (338., 113., "trash-2", "Delete", "inkDelete"),
+        ] {
+            let cx = x + at + 24.;
+            let cy = y + 27.;
+            if icon.is_empty() {
+                for sign in [-1., 1.] {
+                    g.dot(cx - 5., cy + sign * 5., 3.6, BLACK);
+                    g.dot(cx - 5., cy + sign * 5., 1.9, BG);
+                    g.line(cx - 2., cy + sign * 3., cx + 8., cy - sign * 7., 1.8, BLACK);
+                }
+            } else {
+                g.icon(icon, cx, cy, 20., BLACK)
+            }
+            g.text(label, cx + 17., cy + 6., 17., BOLD, BLACK);
+            g.hit(a(x + at, y, width, 54.), cmd)
+        }
+        g.button("x", x + 477., y + 27., 21., BLACK, "deselect");
     }
     pub fn draw_spinner(&mut self, partial: bool) {
         let g = &mut self.board;

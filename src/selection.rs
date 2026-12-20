@@ -45,7 +45,7 @@ pub fn supports(menu: &str) -> bool {
 }
 impl App {
     pub fn empty_sheet(&self, b: &Book) -> bool {
-        b.demo && b.id.contains('-') && b.title == "Untitled" && b.items().is_empty()
+        b.demo && b.id.contains('-') && b.title == "Untitled" && !b.layered && b.items().is_empty()
     }
     pub fn reload_bin(&mut self) -> R<()> {
         let state = trash::load()?;
@@ -82,7 +82,9 @@ impl App {
             }
         }
         if refresh_pdf {
-            self.lasso.clear();
+            self.clear_picks();
+            self.discard_layer_dialog();
+            self.rail.reveal(self.books[self.idx].page());
             self.undo.clear();
             self.redo.clear();
             self.sel = None;
@@ -121,7 +123,8 @@ impl App {
                 self.idx = i
             } else {
                 self.idx = 0;
-                self.lasso.clear();
+                self.clear_picks();
+                self.discard_layer_dialog();
                 self.sel = None;
                 self.undo.clear();
                 self.redo.clear();
@@ -213,6 +216,12 @@ impl App {
         }
     }
     pub fn select_row(&mut self, cmd: &str, hold: bool) -> bool {
+        if hold {
+            if let Some(i) = cmd.strip_prefix("layer:").and_then(|s| s.parse().ok()) {
+                self.edit_layer(i);
+                return true;
+            }
+        }
         if self.library.confirm {
             return false;
         }

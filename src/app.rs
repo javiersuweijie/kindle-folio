@@ -49,9 +49,13 @@ pub enum History {
     Cut(usize),
     Extend(Vec<Item>),
     Replace(Vec<Item>),
+    Layer(usize, Option<Layer>),
+    Rename(String),
 }
 impl History {
-    fn apply(self, items: &mut Vec<Item>) -> Self {
+    fn apply(self, page: &mut Page) -> Self {
+        let layer = page.layer_mut(page.active);
+        let items = &mut layer.items;
         match self {
             Self::Cut(n) => Self::Extend(items.split_off(n.min(items.len()))),
             Self::Extend(mut v) => {
@@ -60,6 +64,12 @@ impl History {
                 Self::Cut(n)
             }
             Self::Replace(v) => Self::Replace(std::mem::replace(items, v)),
+            Self::Rename(s) => Self::Rename(std::mem::replace(&mut layer.name, s)),
+            Self::Layer(i, Some(l)) => {
+                page.insert_layer(i, l);
+                Self::Layer(i, None)
+            }
+            Self::Layer(i, None) => Self::Layer(i, Some(page.remove_layer(i))),
         }
     }
 }
@@ -83,6 +93,8 @@ pub(crate) struct Drag {
 }
 pub struct App {
     pub board: Board,
+    #[cfg(feature = "kindle")]
+    pub(crate) pan: Option<pan::Preview>,
     pub books: Vec<Book>,
     pub idx: usize,
     pub pdf_cache: pdf::PageCache,
@@ -95,8 +107,11 @@ pub struct App {
     pub size: f32,
     pub focus: bool,
     pub sel: Option<usize>,
-    pub undo: Vec<History>,
-    pub redo: Vec<History>,
+    pub undo: Vec<(usize, History)>,
+    pub redo: Vec<(usize, History)>,
+    pub rail: layers::Rail,
+    pub clipboard: Option<lasso::Clipboard>,
+    pub paste_target: Option<(f32, f32)>,
     pub back: Vec<(usize, usize, View)>,
     pub menu: String,
     pub offset: usize,
@@ -182,6 +197,8 @@ impl App {
         let prefs = jsonfile(&root().join("pen.json")).unwrap_or_default();
         let mut app = Self {
             board: Board::new(),
+            #[cfg(feature = "kindle")]
+            pan: None,
             books,
             idx,
             pdf_cache: pdf::PageCache::default(),
@@ -231,10 +248,14 @@ impl App {
             probing: false,
             library: selection::Library::new(bin),
             lasso: Default::default(),
+            rail: Default::default(),
+            clipboard: None,
+            paste_target: None,
             sync: cfg["webdav"]["enabled"] == true,
             pdf_sync: cfg["sync_pdfs"] == true,
             layout: layout::Layout::load()?,
         };
+        app.rail.reveal(app.books[app.idx].page());
         if updates::safe_mode() {
             app.say("Safe mode · automatic sync and updates paused");
         } else if recovering {
@@ -413,14 +434,17 @@ impl App {
     pub(crate) fn checkpoint(&mut self) {
         self.remember(History::Replace(self.b().items().to_vec()))
     }
-    fn remember(&mut self, old: History) {
+    pub(crate) fn remember(&mut self, old: History) {
         if self.undo.len() >= 40 {
             self.undo.remove(0);
         }
-        self.undo.push(old);
+        self.undo.push((self.b().page().active, old));
         self.redo.clear()
     }
     fn append(&mut self, mut o: Item) -> R<()> {
+        if !self.b().writable() {
+            return Err("Show this layer before editing".into());
+        }
         if !self.b().is_pdf() && o.points.is_empty() {
             if o.rect.h > SHEET.h || o.rect.w > SHEET.w {
                 return Err("Too large for one page · shorten or split the text".into());
@@ -445,10 +469,12 @@ impl App {
                 self.back.remove(0);
             }
         }
-        self.lasso.clear();
+        self.clear_picks();
+        self.rail = Default::default();
         let changed_book = self.idx != id;
         self.idx = id;
         self.bm().pos = pos;
+        self.rail.reveal(self.books[self.idx].page());
         self.sel = None;
         self.show("");
         self.undo.clear();
@@ -493,7 +519,7 @@ impl App {
         b.pages = (0..doc.doc.pages().len())
             .map(|i| Page {
                 pdf: Some(i),
-                items: vec![],
+                ..Page::default()
             })
             .collect();
         self.pdf_cache.open(&b.pdf, doc);
@@ -507,7 +533,7 @@ impl App {
                 let linked = |s: &Book, d: &Book| {
                     s.links.contains(&d.id)
                         || s.pages.iter().any(|p| {
-                            p.items.iter().any(|o| {
+                            p.visible().any(|o| {
                                 o.kind == "link"
                                     && o.text.split(['@', '|']).next() == Some(d.id.as_str())
                             })
@@ -529,6 +555,9 @@ impl App {
         list
     }
     fn follow(&mut self, x: f32, y: f32) -> R<bool> {
+        if !self.b().writable() {
+            return Ok(false);
+        }
         let hit = self
             .b()
             .items()
@@ -586,6 +615,37 @@ impl App {
         }
         Ok(false)
     }
+    fn hold_page(&mut self, d: &Drag) -> bool {
+        if d.cmd.is_some()
+            || d.moved
+            || !d.finger
+            || d.since.elapsed() < selection::HOLD
+            || self.clipboard.is_none()
+        {
+            return false;
+        }
+        let (x, y) = d.start;
+        let (u, v) = d.view.from(x, y);
+        self.clear_picks();
+        if !self.b().writable() {
+            self.say("Show this layer before pasting")
+        } else if self.b().is_pdf() || SHEET.has(u, v) {
+            self.msg.clear();
+            self.paste_target = Some((x, y));
+            self.dirty = true
+        } else {
+            self.say("Hold inside the page to paste")
+        }
+        true
+    }
+    pub fn hold_contact(&mut self) {
+        if let Some(d) = self.drag.take() {
+            if !self.hold_page(&d) {
+                self.drag = Some(d);
+                self.held_row()
+            }
+        }
+    }
     fn down(&mut self, [x, y, p]: Pt, time: Option<u32>, finger: bool, rubber: bool) {
         let cmd = self
             .board
@@ -595,6 +655,11 @@ impl App {
             .find(|(r, _)| r.has(x, y))
             .map(|p| p.1.clone());
         let (u, w) = self.view.from(x, y);
+        if cmd.is_none() && self.paste_target.take().is_some() {
+            self.dirty = true;
+            self.drag = None;
+            return;
+        }
         let tool = if cmd.is_none() && !rubber && self.lasso.contains(self.view, x, y) {
             lasso::MOVE
         } else if rubber {
@@ -604,6 +669,11 @@ impl App {
         } else {
             self.tool
         };
+        if cmd.is_none() && !self.b().writable() && tool != 1 {
+            self.say("Layer hidden · Tap the eye to show it");
+            self.drag = None;
+            return;
+        }
         if cmd.is_none() && tool != lasso::MOVE && self.lasso.bounds().is_some() {
             self.lasso.clear();
             self.dirty = true;
@@ -722,6 +792,17 @@ impl App {
         }
         if phase == "down" {
             self.down([x, y, pressure], time, finger, rubber);
+            // The preview uses pix as scratch. Palm rejection can transfer
+            // touch directly to the pen, without a preceding finger-up.
+            #[cfg(feature = "kindle")]
+            if self.pan.is_some()
+                && self
+                    .drag
+                    .as_ref()
+                    .is_some_and(|d| d.cmd.is_none() && d.tool != 1)
+            {
+                self.repaint();
+            }
             return Ok(());
         }
         if !matches!(phase, "move" | "up") {
@@ -771,6 +852,8 @@ impl App {
             }
             if !up {
                 self.drag = Some(d)
+            } else if cmd.starts_with("layer:") && dy.abs() > 48. {
+                self.action(if dy < 0. { "layersDown" } else { "layersUp" })?
             } else if self.menu == "reader" && dx.abs() > 65. && dx.abs() > dy.abs() {
                 self.action(if dx < 0. { "moreRows" } else { "lessRows" })?
             } else if dy.abs() > 65. && !self.menu.is_empty() {
@@ -787,6 +870,13 @@ impl App {
         // used to route a tap to the drag path, which had no text handler.
         // Let a finger tap place text, but keep finger swipes for navigation.
         let moved = dx.hypot(dy) > d.threshold;
+        if !d.moved && !moved && self.hold_page(&d) {
+            return Ok(());
+        }
+        if !self.b().writable() && d.tool == 1 && self.tool == 5 && !moved && !d.moved && up {
+            self.say("Show this layer before editing");
+            return Ok(());
+        }
         if d.tool == 5 || (self.tool == 5 && d.tool == 1 && d.finger && !d.moved && !moved) {
             if !up {
                 self.drag = Some(d);
@@ -861,12 +951,17 @@ impl App {
                 // Ignore intermediate samples at fit. A horizontal swipe can
                 // still turn the page once, when the finger lifts.
                 if d.view.z > 1. {
+                    let old = (self.view.dx, self.view.dy);
                     self.view.dx = d.view.dx + dx;
                     self.view.dy = d.view.dy + dy;
                     if !self.b().is_pdf() {
                         self.view.bound();
                     }
-                    self.dirty = true;
+                    self.dirty |= old != (self.view.dx, self.view.dy);
+                    #[cfg(feature = "kindle")]
+                    if up && self.pan.is_some() {
+                        self.dirty = true;
+                    }
                 }
                 if up
                     && d.finger
@@ -1105,9 +1200,37 @@ impl App {
                 r.y < 74. || r.intersects(ui::BAR.grow(4.)) || r.y + r.h > 941.
             }
         });
+        let layered = self.b().layered;
+        let under = layered
+            && self.b().page().layers[self.b().page().active..]
+                .iter()
+                .any(|l| {
+                    !l.hidden
+                        && l.items.iter().any(|above| {
+                            d.fragments.iter().chain([&d.ink]).any(|o| {
+                                above
+                                    .rect
+                                    .grow(above.footprint() + o.footprint() + 2.)
+                                    .intersects(o.rect)
+                            })
+                        })
+                });
+        let covers_rail = !self.focus
+            && self.rail.area(self.b()).is_some_and(|rail| {
+                d.fragments.iter().chain([&d.ink]).any(|o| {
+                    self.view
+                        .rect(o.rect)
+                        .grow(o.footprint() * self.view.z + 4.)
+                        .intersects(rail)
+                })
+            });
         self.commit_ink(d)?;
-        self.dirty = overlaps;
-        if !overlaps && buttons && !self.focus {
+        self.dirty = overlaps || under || covers_rail;
+        if layered && !self.focus && !self.dirty {
+            self.rail
+                .update_thumb(&mut self.board, &self.books[self.idx]);
+        }
+        if !self.dirty && buttons && !self.focus {
             let rect = a(ui::UNDO_X - 20., 14., ui::REDO_X - ui::UNDO_X + 40., 44.);
             self.board.fill(rect, BG);
             self.board.icon("undo-2", ui::UNDO_X, 36.5, 23., BLACK);
@@ -1123,7 +1246,23 @@ impl App {
             .filter(|d| d.tool == lasso::MOVE && d.moved)?;
         Some(self.group_delta(d.prev.0 - d.start.0, d.prev.1 - d.start.1))
     }
+    #[cfg(feature = "kindle")]
+    pub(crate) fn panning(&self) -> bool {
+        self.view.z > 1.
+            && self.menu.is_empty()
+            && self
+                .drag
+                .as_ref()
+                .is_some_and(|d| d.tool == 1 && d.moved && d.cmd.is_none())
+    }
     pub fn repaint(&mut self) {
+        #[cfg(feature = "kindle")]
+        {
+            if self.panning() && self.preview_pan() {
+                return;
+            }
+            self.pan = None;
+        }
         // A stationary repaint always supersedes the cached backdrop.
         let movement = self.moving_lasso();
         if movement.is_none() {
@@ -1243,7 +1382,11 @@ impl App {
         if key == "update" {
             return self.update_action(val);
         }
-        if self.lasso_action(cmd)? || self.manage_action(cmd)? || self.vault_action(cmd)? {
+        if self.lasso_action(cmd)?
+            || self.layer_action(cmd)?
+            || self.manage_action(cmd)?
+            || self.vault_action(cmd)?
+        {
             return Ok(());
         }
         if cmd == "close"
@@ -1345,6 +1488,9 @@ impl App {
             }
             "reset" => self.view = View::default(),
             "fitContent" => {
+                if !self.b().writable() {
+                    return Err("Show this layer before editing".into());
+                }
                 if let Some(bounds) = self.b().overflow() {
                     let target = SHEET.grow(-18.);
                     let scale = (target.w / bounds.w.max(1.))
@@ -1375,7 +1521,11 @@ impl App {
                 }
             }
             "add" => {
-                self.bm().pages.push(Page::default());
+                let mut next = Page::default();
+                if self.b().layered {
+                    next.upgrade()
+                }
+                self.bm().pages.push(next);
                 self.go(self.idx, self.b().pages.len() - 1, true)?;
                 self.save()?
             }
@@ -1385,8 +1535,14 @@ impl App {
                 } else {
                     self.redo.pop()
                 };
-                if let Some(v) = new {
-                    let old = v.apply(self.bm().items_mut());
+                if let Some((at, v)) = new {
+                    self.clear_picks();
+                    let p = self.bm().page_mut();
+                    p.active = at.min(p.layers.len());
+                    let inverse = v.apply(p);
+                    p.active = at.min(p.layers.len());
+                    let old = (at, inverse);
+                    self.rail.reveal(self.books[self.idx].page());
                     if key == "undo" {
                         self.redo.push(old)
                     } else {
@@ -1623,6 +1779,7 @@ impl App {
                 self.show("search");
                 return Ok(());
             }
+            "layerName" => return self.rename_layer(t),
             "folder" => self.bm().folder = t.into(),
             "rename" => self.bm().title = t.into(),
             "vaultSearch" => {
@@ -1739,7 +1896,7 @@ impl App {
             if !self.menu.is_empty() {
                 return self.action("close");
             }
-            if self.lasso.bounds().is_some() {
+            if self.lasso.bounds().is_some() || self.paste_target.is_some() {
                 return self.action("deselect");
             }
             if self.focus {
@@ -1789,6 +1946,18 @@ impl App {
                 106 => "right",
                 _ => "noop",
             });
+        }
+        if matches!(self.menu.as_str(), "layerDelete" | "layerUpgrade") {
+            return Ok(());
+        }
+        if m & 1 != 0 && self.menu.is_empty() {
+            if self.lasso.bounds().is_some() && matches!(k, 45 | 46) {
+                return self.action(if k == 45 { "inkCut" } else { "inkCopy" });
+            }
+            if k == 47 && self.clipboard.is_some() {
+                self.paste_target = Some((372., 496.));
+                return self.action("inkPaste");
+            }
         }
         if m & 1 != 0 {
             return self.action(match k {

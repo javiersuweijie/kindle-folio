@@ -112,17 +112,18 @@ static int64_t sleep_offset(void){
 }
 // One optional sleep image from the supervisor. Never initialize the editor,
 // open input devices or start the handwriting/update machinery here.
-static bool still_sleeping(int notice,int64_t boot){
+static bool still_sleeping(int notice,int64_t boot,int button){
     char buf[512];
     ssize_t n=pread(notice,buf,sizeof buf,0);
     // Rust validated the payload. Reject an appended wake or partial line,
     // including one received while the framebuffer was being mapped.
-    return n>=19 && n<(ssize_t)sizeof buf && buf[n-1]=='\n' &&
-        !memcmp(buf,"goingToScreenSaver",18) && !memchr(buf,'\n',n-1) &&
-        llabs(sleep_offset()-boot)<=200;
+    if(llabs(sleep_offset()-boot)>200)return false;
+    if(button)return n==0;
+    return n>=18 && n<(ssize_t)sizeof buf &&
+        !memcmp(buf,"goingToScreenSaver",18) && !memchr(buf,'\n',n-1);
 }
-int folio_sleep_card(const uint8_t *data,size_t len,int notice,int64_t boot){
-    if(!data||len!=W*H||!still_sleeping(notice,boot))return -1;
+int folio_sleep_card(const uint8_t *data,size_t len,int notice,int64_t boot,int button,int check){
+    if(!data||len!=W*H||!still_sleeping(notice,boot,button))return -1;
     int fd=fbink_open();
     if(fd<0)return -1;
     int rc=-1;
@@ -133,13 +134,20 @@ int folio_sleep_card(const uint8_t *data,size_t len,int notice,int64_t boot){
     if(!supported_pen()||screen.screen_width!=W||screen.screen_height!=H||
        stride<W||stride>9216)goto done;
     unsigned char *dst=fbink_get_fb_pointer(fd,&bytes);
-    if(!dst||bytes<stride*H||!still_sleeping(notice,boot))goto done;
+    if(!dst||bytes<stride*H||!still_sleeping(notice,boot,button))goto done;
+    // Two bounded checks for a late native frame. A matching buffer
+    // requires no panel transaction. Verify again before writing.
+    if(check){
+        size_t y=0;
+        while(y<H && !memcmp(dst+y*stride,data+y*W,W))y++;
+        if(y==H){rc=1;goto done;}
+    }
     for(size_t y=0;y<H;y++){
-        if(y%128==0&&!still_sleeping(notice,boot))goto done;
+        if(y%128==0&&!still_sleeping(notice,boot,button))goto done;
         memcpy(dst+y*stride,data+y*W,W);
     }
     // Do not block the wake listener waiting on a suspended display driver.
-    if(still_sleeping(notice,boot))rc=fbink_refresh(fd,0,0,W,H,&card);
+    if(still_sleeping(notice,boot,button))rc=fbink_refresh(fd,0,0,W,H,&card);
 done:
     fbink_close(fd);
     return rc;
@@ -166,6 +174,15 @@ static bool sleep_requested(void){
     close(fd);
     return n>0 && !strncmp(event,"goingToScreenSaver",18);
 }
+// Only a real down edge supplies this evidence. A kernel wake, loss
+// of a listener, or a status check must never masquerade as KEY_POWER.
+static void power_button(void){
+    power_exit=true;
+    char path[256];
+    if(!session_path(path,sizeof path,"power"))return;
+    int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0600);
+    if(fd>=0){ssize_t n=write(fd,"button",6);(void)n;close(fd);}
+}
 int folio_yielding(void){
     if(!power_exit && (sleep_requested() || (session && (power_notice() ||
        sleep_offset()-awake_offset>200)))) power_exit=true;
@@ -175,7 +192,7 @@ int folio_yielding(void){
         ssize_t n=read(p->fd,events,sizeof events);
         for(int i=0;i<n/(ssize_t)sizeof(events[0]);i++)
             if(events[i].type==EV_KEY&&events[i].code==KEY_POWER&&events[i].value==1)
-                power_exit=true;
+                power_button();
     }
     if(power_exit && session && !has_marker("power"))mark_session("power");
     return power_exit;
@@ -306,8 +323,7 @@ void folio_ready(void){
 static int consume(Source *s, int j,struct input_event e,int *out){
     if(j==2){
         if(e.type!=EV_KEY||e.code!=KEY_POWER||e.value!=1)return 0;
-        power_exit=true;
-        mark_session("power");
+        power_button();
         return 6;
     }
     if(e.type==EV_SYN && e.code==SYN_DROPPED){s->lost=1; drops++; return 0;}

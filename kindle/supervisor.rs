@@ -624,6 +624,7 @@ const LIMITS: (u64, u64, u64) = (950, 650, 25);
 struct Handoff {
     allowed: bool,
     card: Option<fs::File>,
+    guard: Ledger,
 }
 
 fn supervise(
@@ -715,16 +716,29 @@ fn supervise(
             transition |= !watcher.active();
         }
         if transition && yielded.is_none() {
-            eprintln!("Power: sleep, resume, lost watcher or stop, yielding to native UI");
+            eprintln!("Power: transition, releasing editor input");
             yield_screen();
             yielded = Some(now);
             hybrid = false;
-            failed |= !ledger.restore();
+            // For an eligible handoff, keep only the renderers we already
+            // own paused. Never stop anything new at a power boundary.
+            if lost
+                || !handoff.allowed
+                || !may_resume()
+                || has("request")
+                || handoff.card.is_none()
+                || !crate::resume::card_enabled()
+            {
+                failed |= !ledger.restore();
+            }
         }
         if let Some(s) = status {
             break s.code().unwrap_or(1);
         }
         if let Some(at) = yielded {
+            if ledger.changed() && (at.elapsed() >= ms(1100) || pin() || lost || stopping()) {
+                failed |= !ledger.restore();
+            }
             // A hung app must not hold the keypad. A cooperating app can
             // finish its save after closing its input descriptors.
             if (at.elapsed() >= ms(800) && !has("released")) || at.elapsed() >= ms(5000) {
@@ -775,6 +789,7 @@ fn supervise(
         }
         if hybrid && !beat.is_empty() && !permit {
             let mut rollback = false;
+            let mut sleep_display = false;
             // Keep the user partition out of the regular heartbeat loop.
             if !prepared || fallback_check.elapsed() >= ms(if cfg!(test) { 120 } else { 3000 }) {
                 rollback = off();
@@ -789,6 +804,14 @@ fn supervise(
                     yield_screen();
                     continue;
                 }
+                // Kindle's window manager can submit a wallpaper frame
+                // before the sleep event. Arm while power is confirmed active,
+                // under the same durable ownership checks as the status bars.
+                sleep_display = handoff.allowed
+                    && handoff.card.is_some()
+                    && crate::resume::card_enabled()
+                    && may_resume()
+                    && wake::standard_screen();
                 prepared = true;
                 rollback = !ledger.prepare();
                 if !watcher.alive() {
@@ -796,8 +819,8 @@ fn supervise(
                     continue;
                 }
             }
-            // Only escalate to the window manager for observed interference.
-            if !rollback && !checked_wm && has("damage") && !pin() {
+            // Keep the original interference-only path in native sleep mode.
+            if !rollback && !checked_wm && (sleep_display || has("damage")) && !pin() {
                 checked_wm = true;
                 if !watcher.active() {
                     yield_screen();
@@ -809,6 +832,9 @@ fn supervise(
                 }
                 if let Some(r) = awesome() {
                     rollback = !ledger.suspend(r);
+                    if sleep_display && !rollback {
+                        eprintln!("UI: guarded sleep display armed")
+                    }
                 } else {
                     eprintln!("UI: no unique running Awesome renderer");
                 }
@@ -855,7 +881,26 @@ fn supervise(
             command("eips", &["-f"], 700);
         }
     }
-    if !ledger.restore() || failed || has("pen-on") {
+    if rc == 0
+        && !failed
+        && !has("pen-on")
+        && has("sleep")
+        && has("released")
+        && !has("request")
+        && handoff.allowed
+        && may_resume()
+        && watcher.alive()
+        && crate::resume::card_enabled()
+        && wake::complete(handoff.card.as_ref())
+        && yielded.is_some_and(|at| at.elapsed() < ms(1100))
+    {
+        handoff.guard = std::mem::take(&mut ledger);
+        eprintln!(
+            "Power: sleep handoff, renderers guarded={}",
+            handoff.guard.changed()
+        );
+    }
+    if (ledger.changed() && !ledger.restore()) || failed || has("pen-on") {
         rc = 1;
     } else if permit && has("released") && !boundary() {
         // The scriptlet can capture a blank frame while Library is closing.
@@ -887,6 +932,7 @@ fn supervise(
     // Never submit a late frame after a slow save or service recovery.
     if yielded.is_some_and(|at| at.elapsed() > ms(2500)) {
         handoff.card = None;
+        eprintln!("Sleep: keeping native screen (slow handoff)");
     }
     rc
 }
@@ -931,11 +977,18 @@ pub fn run() -> i32 {
         pulse();
         let mut handoff = Handoff::default();
         let code = supervise(&mut watcher, &editor, resuming, &mut handoff);
-        let clean = code == 0 && !read("alive").is_empty() && !has("owned") && !has("pen-on");
+        let clean = code == 0
+            && !read("alive").is_empty()
+            && (!has("owned") || handoff.guard.changed())
+            && !has("pen-on");
         if !has("sleep") {
             break code;
         }
         if !clean || !handoff.allowed || !has("released") || has("request") {
+            // Never clear an unrecovered ledger left by the editor supervisor.
+            if handoff.guard.changed() && !handoff.guard.restore() {
+                break 1;
+            }
             let reason = wake::disabled_reason().unwrap_or(if !handoff.allowed {
                 "listener or startup state unavailable"
             } else if has("request") {
@@ -949,7 +1002,7 @@ pub fn run() -> i32 {
             ));
             break code;
         }
-        let next = match rearm(&mut watcher, handoff.card) {
+        let next = match rearm(&mut watcher, handoff) {
             Ok(next) => next,
             Err(reason) => {
                 wake::report(&format!("Manual return · {reason}"));

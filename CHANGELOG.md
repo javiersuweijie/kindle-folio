@@ -2,6 +2,13 @@
 
 [Download the latest release](https://github.com/javiersuweijie/kindle-folio/releases/latest) · [Installation and recovery](docs/INSTALL.md)
 
+## 0.13.0-beta.1 · Layers, lasso clipboard and Kindle sleep
+
+- **Sketch in layers** — Choose **… → Upgrade to layers**. Draw and erase on the active layer, hide a draft or hold a thumbnail to rename or delete it. Back up your library and update every linked device first.
+- **Reuse handwriting** — Lasso a selection and choose **Copy** or **Cut**. Hold a finger where you want it, tap **Paste** and drag it into place.
+- **Pan and zoom on Scribe** — Folio uses a single screen-sized preview while you move around a notebook or PDF. It redraws from the originals when you lift or stop zooming.
+- **Keep the Sleeping message visible** — Folio watches for the physical button as well as Kindle’s sleep event. On supported Scribes without a PIN it checks for two late wallpaper redraws. [See privacy and device checks](docs/INSTALL.md#sleep-and-wake).
+
 ## 0.12.4 · A quieter sleep screen on Kindle
 
 - **See where you left off** — When a supported Scribe without a PIN goes to sleep, Folio shows a small **Sleeping** message over your notebook or PDF. Open menus and text editors get a plain background.

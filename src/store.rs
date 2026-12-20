@@ -231,8 +231,7 @@ fn mirror_vault(publish_books: bool) -> R<usize> {
         }
         let page_key = |i: usize, p: &Page| {
             let simple = !(shared && p.pdf.is_some())
-                && p.items
-                    .iter()
+                && p.visible()
                     // A textured or variable-width stroke cannot be represented
                     // faithfully by the single-width Inline Handwriting SVG.
                     // Use the mixed-media PNG preview and editable .folio layer.
@@ -245,7 +244,7 @@ fn mirror_vault(publish_books: bool) -> R<usize> {
             )
         };
         for (i, p) in b.pages.iter().enumerate() {
-            if !p.items.is_empty() {
+            if p.visible().next().is_some() || b.layered {
                 map.register(&page_key(i, p))?;
             }
         }
@@ -253,29 +252,38 @@ fn mirror_vault(publish_books: bool) -> R<usize> {
         for i in 0..b.pages.len() {
             b.pos = i;
             let p = &b.pages[i];
-            if p.items.is_empty() {
+            if !b.layered && p.visible().next().is_none() {
                 continue;
             }
             let overlay = shared && p.pdf.is_some();
             let rel = page_key(i, p);
             let simple = rel.ends_with(".svg");
             let image = map.register(&rel)?;
-            let mut h = hash(&serde_json::to_vec(&p.items)?);
+            // Only the visible composite belongs in generated previews. Also
+            // overwrite a formerly visible last layer with a blank preview.
+            let composite;
+            let items = if b.layered {
+                composite = p.visible().cloned().collect::<Vec<_>>();
+                &composite
+            } else {
+                &p.base.items
+            };
+            let mut h = hash(&serde_json::to_vec(items)?);
             if overlay {
                 h = format!("pdf-v1:{}:{h}", b.pdf);
             }
-            if simple && p.items.iter().any(|item| item.kind == "marker") {
+            if simple && items.iter().any(|item| item.kind == "marker") {
                 // Refresh old, unchanged previews once. write_owned still
                 // protects vault files edited outside Folio.
                 h.insert_str(0, "marker-v2:");
             }
             // Refresh old felt previews once per image. Keep this cache local
             // so older editors accept the new PNG without re-exporting it.
-            let felt = p.items.iter().any(|o| o.brush == Brush::Felt);
+            let felt = items.iter().any(|o| o.brush == Brush::Felt);
             let refresh = felt && state["felt_v2"][&rel] != state["owned"][&rel];
             if refresh || state["versions"][&rel] != h || !notes().join(&image).exists() {
                 let data = if simple {
-                    svg(&p.items)
+                    svg(items)
                 } else {
                     let canvas = board.get_or_insert_with(Board::new);
                     if let Some(page) = p.pdf.filter(|_| shared) {
@@ -287,7 +295,7 @@ fn mirror_vault(publish_books: bool) -> R<usize> {
                         canvas.page(&b, Some(&paper), View::default());
                     } else {
                         canvas.clear(255);
-                        canvas.ink(&p.items, View::default());
+                        canvas.ink(items, View::default());
                     }
                     canvas.pix.encode_png()?
                 };
@@ -318,7 +326,7 @@ fn mirror_vault(publish_books: bool) -> R<usize> {
                 md += &format!("[Open page {}](Original.pdf#page={})\n\n", i + 1, i + 1);
             }
             md += &format!("![]({relative})\n\n");
-            for o in &p.items {
+            for o in items {
                 match o.kind.as_str() {
                     "task" => md += &format!("- [{}] {}\n", if o.done { "x" } else { " " }, o.text),
                     "text" | "heading" => md += &format!("{}\n\n", o.text),
@@ -474,7 +482,7 @@ impl App {
             return;
         }
         if self.writing() {
-            self.held_row();
+            self.hold_contact();
             return;
         }
         if !self.dirty {

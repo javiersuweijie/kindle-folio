@@ -3,7 +3,7 @@ import { initWasm, Resvg } from "@resvg/resvg-wasm";
 import wasm from "@resvg/resvg-wasm/index_bg.wasm";
 import { PDFDocument } from "pdf-lib";
 import { ToolError, bytes, check, MiB } from "./vault.js";
-import { catalog, loadBook } from "./notes.js";
+import { catalog, hasVisibleInk, loadBook } from "./notes.js";
 
 let ready;
 async function raster(svg) {
@@ -52,7 +52,7 @@ export async function pageImage(vault, { id, page }, pdf) {
   check(!data || source, "Page number out of range.");
   const stem = "Ink/HTMD_" + id + "_" + page;
   let png;
-  if (source && !source.items.length) {
+  if (source && !hasVisibleInk(source)) {
     check(source.pdf == null, "Unmarked PDF pages have no synced preview.");
     png = await raster('<svg xmlns="http://www.w3.org/2000/svg" width="744" height="992"></svg>');
   } else {

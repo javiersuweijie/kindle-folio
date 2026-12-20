@@ -152,6 +152,21 @@ with tempfile.TemporaryDirectory() as tmp:
         app(a)
         assert read(a)==read(b) and len(read(a)["pages"][0]["items"])==5
         print("PASS editable brush round trip, SVG to PNG preview change and Markdown embed")
+        # The base layer is hidden, so a single plain line replaces a complex PNG.
+        setup=tap(268,900)+tap(215,548)+tap(707,37)+tap(510,708)+tap(490,543)+tap(682,570)
+        assert app(a,setup+ink(770)+"state\n")["layers"]
+        app(a)
+        app(b)
+        for dev in (a,b):
+            p=read(dev)["pages"][0]
+            assert p["hidden"] and len(p["items"])==5 and len(p["layers"][0]["items"])==1,p
+            assert "Page-001.svg" in next((dev/folder).glob("*.md")).read_text()
+            assert (dev/folder/"Pages/Page-001.svg").read_text().count("<path")==1
+        assert app(b,ink(810)+"state\n")["items"]==2
+        app(b)
+        app(a)
+        assert len(read(a)["pages"][0]["layers"][0]["items"])==2
+        print("PASS layered companion round trip, hidden vectors retained, visible Obsidian preview")
     finally:
         if server.poll() is None:
             os.killpg(server.pid,signal.SIGTERM)

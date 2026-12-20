@@ -41,6 +41,11 @@ export async function loadBook(vault, book) {
   return data;
 }
 
+export function hasVisibleInk(page) {
+  return (!page.hidden && page.items?.length > 0) ||
+    (Array.isArray(page.layers) && page.layers.some((layer) => !layer.hidden && layer.items?.length > 0));
+}
+
 function pageOf(items, offset, limit) {
   return {
     items: items.slice(offset, offset + limit),
@@ -60,7 +65,7 @@ export async function browse(vault, { folder, offset, limit }, pdfOnly = false) 
     if (data?.folder) logicalFolders.add(data.folder);
     if (folder && data?.folder !== folder) continue;
     const annotatedPages = data
-      ? data.pages.flatMap((p, i) => (p.items?.length && (!pdfOnly || p.pdf != null) ? [i + 1] : []))
+      ? data.pages.flatMap((p, i) => (hasVisibleInk(p) && (!pdfOnly || p.pdf != null) ? [i + 1] : []))
       : [...book.previews.keys()];
     items.push({
       id: book.id,

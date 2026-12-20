@@ -41,7 +41,7 @@ def box(x,y,w,h):
 def popup(state,dx):
     b=state["lassoPanel"]
     assert b,state
-    return tap(b["x"]+dx,b["y"]+28)
+    return tap(b["x"]+187+dx,b["y"]+28)
 def paste(s):return f"paste {s.encode().hex()}\n"
 def shot(name):return f"shot {root}/{name}.png\n"
 def image(name):return Image.open(root/(name+".png")).convert('L')

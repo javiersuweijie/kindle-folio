@@ -401,7 +401,7 @@ fn embed(g: &mut Board, from: &str, target: &str, y: f32, h: f32) -> R<()> {
         let z = (h - 4.) / 992.;
         let dx = 372. - 372. * z;
         g.fill(a(dx, y, 744. * z, h), 255);
-        g.ink(b.items(), View { z, dx, dy: y + 2. });
+        b.page().paint(g, View { z, dx, dy: y + 2. });
         g.round(a(dx, y, 744. * z, h), 2., 195, 0.7);
         return Ok(());
     }
@@ -556,7 +556,7 @@ impl App {
                 return Err("Ink copy too large · sync the original".into());
             }
             let ink = store::read_ink(&path)?;
-            if ink.items().is_empty() {
+            if ink.page().visible().next().is_none() {
                 return Err("Missing stroke data".into());
             }
             if book.pages.len() < page {

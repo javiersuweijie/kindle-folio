@@ -1,4 +1,5 @@
-// The editor releases all input, restores the native UI and exits. A single
+// The editor releases all input and exits. The supervisor keeps ownership of
+// verified renderers only during an eligible, monitored sleeping screen. A single
 // powerd listener spans both sides of that handoff, even if the user wakes
 // the Kindle before the editor has finished saving. No timer, power key,
 // kernel resume or "active" reading on its own can authorize drawing.
@@ -93,11 +94,15 @@ fn asleep(state: Option<&str>) -> bool {
 fn wait_for_wake(
     watcher: &mut Watcher,
     events: &fs::File,
-    mut card: Option<fs::File>,
+    card: Option<fs::File>,
+    guard: &mut Ledger,
 ) -> Outcome<Edges> {
     let start = Instant::now();
     let mut slept = false;
     let mut sleep_at = None;
+    let mut frame = card;
+    let mut checks = 0;
+    let mut showing = false;
     let mut probe = start;
     let mut active_since = None;
     let mut last_pulse = start;
@@ -144,30 +149,77 @@ fn wait_for_wake(
             // the real event, but never reclaim Home much later if it was lost.
             if asleep(power().as_deref()) {
                 active_since = None;
-            } else if active_since.get_or_insert_with(Instant::now).elapsed()
-                >= ms(if cfg!(test) { 150 } else { 4000 })
-            {
-                return Err("no wake event after power state changed");
+            } else {
+                frame = None;
+                if !guard.restore() {
+                    return Err("renderer recovery failed");
+                }
+                if active_since.get_or_insert_with(Instant::now).elapsed()
+                    >= ms(if cfg!(test) { 150 } else { 4000 })
+                {
+                    return Err("no wake event after power state changed");
+                }
             }
             probe = Instant::now();
         }
-        // Wait for the native wallpaper to settle. Continue handling wake
-        // edges throughout this interval. No input grabs or periodic repairs.
-        if card.is_some() && slept {
+        // Keep the same renderer ledger through a confirmed, unlocked
+        // sleep, as long as a verified Folio frame is actually on display.
+        // A wake event, policy change or failed preflight always wins.
+        if guard.changed()
+            && (!may_resume()
+                || !crate::resume::card_enabled()
+                || (boot_delta() - watcher.boot).abs() > 200)
+        {
+            frame = None;
+            if !guard.restore() {
+                return Err("renderer recovery failed");
+            }
+        }
+        if let Some(card) = frame.as_ref().filter(|_| slept) {
             let elapsed = sleep_at.get_or_insert_with(Instant::now).elapsed();
-            if elapsed >= ms(if cfg!(test) { 100 } else { 500 }) {
-                if let Some(frame) = card.take() {
-                    match present_card(watcher, events, frame) {
-                        Ok(()) => eprintln!("Sleep: submitted Sleeping card"),
-                        Err(why) => eprintln!("Sleep: keeping native screen ({why})"),
+            let timing = if cfg!(test) {
+                [40, 155, 310]
+            } else {
+                [50, 550, 1550]
+            };
+            if elapsed >= ms(timing[checks]) {
+                let retry = checks > 0;
+                match present_card(watcher, events, card, retry) {
+                    Ok(changed) => {
+                        showing = true;
+                        if changed {
+                            eprintln!(
+                                "Sleep: {} Sleeping card",
+                                if retry { "repaired" } else { "submitted" }
+                            );
+                        }
+                        checks += 1;
+                        if checks == timing.len() {
+                            frame = None
+                        }
+                    }
+                    Err("still active")
+                        if !retry && elapsed < ms(if cfg!(test) { 140 } else { 850 }) => {}
+                    Err(why) => {
+                        frame = None;
+                        showing = false;
+                        if !guard.restore() {
+                            return Err("renderer recovery failed");
+                        }
+                        eprintln!("Sleep: keeping native screen ({why})");
                     }
                 }
             }
         }
-        // Only the in-memory session file is checked between probes. Linux
-        // stops this loop during suspend. No alarms or powerd writes.
+        if !showing && frame.is_none() && guard.changed() && !guard.restore() {
+            return Err("renderer recovery failed");
+        }
+        // Linux stops this loop during suspend. No wake alarms or
+        // powerd writes. Once the two checks are done, drop the frame.
         thread::sleep(ms(if cfg!(test) {
             20
+        } else if frame.is_some() && checks == 0 {
+            55
         } else if slept {
             250
         } else {
@@ -176,10 +228,18 @@ fn wait_for_wake(
     }
 }
 
-pub(super) fn rearm(old: &mut Watcher, card: Option<fs::File>) -> Outcome<Watcher> {
-    policy()?;
-    let events = fs::File::open(lock().join("notice")).map_err(|_| "missing event file")?;
-    let pair = wait_for_wake(old, &events, card)?;
+pub(super) fn rearm(old: &mut Watcher, mut handoff: Handoff) -> Outcome<Watcher> {
+    let result: Outcome<_> = (|| {
+        policy()?;
+        let events = fs::File::open(lock().join("notice")).map_err(|_| "missing event file")?;
+        let pair = wait_for_wake(old, &events, handoff.card, &mut handoff.guard)?;
+        Ok((events, pair))
+    })();
+    // Even early wake, malformed input, or a dead listener takes this path.
+    if !handoff.guard.restore() {
+        return Err("native UI restoration failed");
+    }
+    let (events, pair) = result?;
     policy()?;
     // The old listener keeps its original open file even after unlink. Watch
     // both subscriptions through preflight so no intervening sleep is lost.
@@ -280,60 +340,95 @@ fn plain_screensaver(modules: &str) -> bool {
             .any(|name| name == "screensaver")
 }
 
-fn present_card(watcher: &mut Watcher, events: &fs::File, frame: fs::File) -> Outcome<()> {
+pub(super) fn standard_screen() -> bool {
+    command("lipc-get-prop", &["-s", "com.lab126.blanket", "load"], 450)
+        .as_deref()
+        .is_some_and(plain_screensaver)
+}
+
+pub(super) fn complete(frame: Option<&fs::File>) -> bool {
+    frame
+        .and_then(|f| f.metadata().ok())
+        .is_some_and(|m| m.len() == (crate::W * crate::H) as u64)
+}
+fn present_card(
+    watcher: &mut Watcher,
+    events: &fs::File,
+    frame: &fs::File,
+    check: bool,
+) -> Outcome<bool> {
     const SIZE: usize = (crate::W * crate::H) as usize;
-    if !crate::resume::card_enabled() || frame.metadata().map(|m| m.len()).ok() != Some(SIZE as u64)
-    {
+    if !crate::resume::card_enabled() || !complete(Some(frame)) {
         return Err("disabled or incomplete card");
     }
-    // Returning to the editor can also use a button and powerd state.
-    // Drawing during sleep requires the explicit sleep edge, every time.
+    let button = match edges(events)? {
+        Edges::Sleep => false,
+        Edges::None if read("power") == "button" && !has("verify") => true,
+        _ => return Err("no sleep event or physical button"),
+    };
     let mut eligible = || -> Outcome<()> {
         policy()?;
         if !watcher.alive()
+            || !has("released")
+            || has("pen-on")
+            || has("request")
+            || !crate::resume::card_enabled()
             || (boot_delta() - watcher.boot).abs() > 200
-            || edges(events)? != Edges::Sleep
+            || edges(events)? != if button { Edges::None } else { Edges::Sleep }
         {
             return Err("power transition");
         }
         Ok(())
     };
     eligible()?;
-    let modules = command("lipc-get-prop", &["-s", "com.lab126.blanket", "load"], 450);
-    if !modules.as_deref().is_some_and(plain_screensaver) {
+    if !standard_screen() {
         return Err("standard screensaver unconfirmed");
     }
     let mut bytes = vec![0; SIZE];
     frame
         .read_exact_at(&mut bytes, 0)
         .map_err(|_| "frame read failed")?;
-    drop(frame);
-    // A quick wake, PIN change, lost listener or deep suspend wins even
-    // if it arrived during a blocking property query.
-    if power().as_deref() != Some("screenSaver") {
-        return Err("not in screensaver state");
+    match power().as_deref() {
+        Some("screenSaver") => (),
+        Some("active") => return Err("still active"),
+        _ => return Err("not in screensaver state"),
     }
     eligible()?;
     #[cfg(test)]
-    return fs::write(system("/dev/fb0"), bytes).map_err(|_| "test display failed");
+    {
+        if check && fs::read(system("/dev/fb0")).ok().as_deref() == Some(&bytes) {
+            return Ok(false);
+        }
+        fs::write(system("/dev/fb0"), bytes).map_err(|_| "test display failed")?;
+        Ok(true)
+    }
     #[cfg(not(test))]
     {
         use std::os::fd::AsRawFd;
         extern "C" {
-            fn folio_sleep_card(data: *const u8, len: usize, notice: i32, boot: i64) -> i32;
+            fn folio_sleep_card(
+                data: *const u8,
+                len: usize,
+                notice: i32,
+                boot: i64,
+                button: i32,
+                check: i32,
+            ) -> i32;
         }
-        // SAFETY: both the full 8-bit frame and listener fd live through the call.
-        if unsafe {
+        // Both the complete 8-bit image and listener fd live through the call.
+        match unsafe {
             folio_sleep_card(
                 bytes.as_ptr(),
                 bytes.len(),
                 events.as_raw_fd(),
                 watcher.boot,
+                button.into(),
+                check.into(),
             )
-        } != 0
-        {
-            return Err("display unavailable or transition changed");
+        } {
+            0 => Ok(true),
+            1 => Ok(false),
+            _ => Err("display unavailable or transition changed"),
         }
-        Ok(())
     }
 }

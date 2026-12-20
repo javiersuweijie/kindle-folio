@@ -33,6 +33,17 @@ At 100% the paper fills one Scribe screen. Zoom in to pan or zoom out to see the
 
 Tap the selected **Pen** again to pick a width and style. Press harder with **Graphite pencil** to shade, write faster with **Fountain pen** to draw finer lines, or layer **Felt marker** strokes to darken them. The highlighter stays on its own button.
 
+### Layers and the lasso
+
+**Back up your library and update all linked Folio apps before upgrading a synced notebook.** Older editors cannot preserve the new layer format. Regular notebooks and PDF annotations keep their existing format.
+
+Open a notebook and choose **… → Upgrade to layers**. Each page keeps its existing content on **Original** and starts with a blank **Ink** layer selected. The upgrade applies to the entire notebook and clears its undo history.
+
+- Tap a thumbnail to choose the layer for drawing, erasing, text and lasso selections. Tap the eye to hide or show it. Hidden layers stay in the editable notebook and sync to other devices. Only visible layers appear in the current Obsidian preview.
+- Tap **+** to add a layer to this page. Hold a thumbnail to rename it and tap **Save**, or choose **Delete layer** and confirm. Undo can restore a deleted layer. Each page keeps at least one layer.
+- Tap the down arrow to collapse the sidebar. Tap the active layer name to open it again.
+- Lasso part of a page and choose **Copy** or **Cut**. Hold a finger still at the destination for about half a second, tap **Paste**, then drag to position the selection. On desktop, hold the right mouse button. The clipboard works across pages and layers during this session. Sleep or closing Folio clears it.
+
 ### Text boxes and corrections
 
 Select **T** and tap the page to type, or drag the pen to set a width. Tap existing text with **T** to edit it. Inside a title, text box, or transcription editor, tap to place the cursor. Drag across text to select it, then tap **Delete** or type a replacement. Use **Done** to save the edit.

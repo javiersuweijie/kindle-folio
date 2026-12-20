@@ -52,6 +52,8 @@ pub fn restore(app: &mut App) {
     let _ = fs::remove_file(path);
     if let Ok(snapshot) = result {
         if std::env::var_os("FOLIO_RECOVER").is_none() && snapshot.matches(app.b()) {
+            // Pick up any deferred previews even with automatic sync off.
+            app.changed = Some(Instant::now());
             app.view = snapshot.view;
             app.focus = snapshot.focus;
             eprintln!("Wake: restored notebook viewport");

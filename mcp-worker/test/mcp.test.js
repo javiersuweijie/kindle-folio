@@ -438,6 +438,20 @@ test(
       const page = await tool("get_notebook_page", { id, page: 1 });
       assert.equal(page.content[1].type, "image");
       assert.equal(page.content[1].mimeType, "image/png");
+      const tap = (x, y) => {
+        const xy = Math.round(x * 2.5) + " " + Math.round(y * 2.5);
+        return "touch down " + xy + "\ntouch up " + xy + "\n";
+      };
+      const upgrade = tap(707, 37) + tap(510, 708) + tap(490, 543);
+      const layered = await run(upgrade + tap(682, 570) + ink.replaceAll("918", "1128"));
+      assert.equal(layered.layers, true);
+      await sync();
+      const upper = await tool("get_notebook_page", { id, page: 1 });
+      assert.notEqual(upper.content[1].data, page.content[1].data);
+      assert.deepEqual((await tool("list_notebooks")).structuredContent.items.find((b) => b.id === id).annotatedPages, [1]);
+      await run(tap(682, 432));
+      await sync();
+      assert.deepEqual((await tool("list_notebooks")).structuredContent.items.find((b) => b.id === id).annotatedPages, []);
       await sync();
       assert.match(await readFile(path.join(root, "worker-v2.txt"), "utf8"), /Review 0/);
     } finally {

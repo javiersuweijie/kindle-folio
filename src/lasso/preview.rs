@@ -69,7 +69,14 @@ impl Stamp {
     }
     // Restore the previous footprint before saving the next one, even
     // when they overlap. No full-page conversion or allocation per frame.
-    fn transfer(&mut self, gray: &mut [u8], (dx, dy): (i32, i32), focus: bool, restore: bool) {
+    fn transfer(
+        &mut self,
+        gray: &mut [u8],
+        (dx, dy): (i32, i32),
+        focus: bool,
+        rail: Option<Area>,
+        restore: bool,
+    ) {
         let x = self.rect.x + dx;
         let y = self.rect.y + dy;
         let l = x.max(0);
@@ -103,9 +110,13 @@ impl Stamp {
                     *p = (*p).min(ink);
                 }
             };
-            if j >= (bar.y * K) as i32 && j < ((bar.y + bar.h) * K).ceil() as i32 {
-                blend(l, r.min((bar.x * K) as i32));
-                blend(l.max(((bar.x + bar.w) * K).ceil() as i32), r);
+            let on_row = |b: Area| j >= (b.y * K) as i32 && j < ((b.y + b.h) * K).ceil() as i32;
+            if let Some(obstacle) = rail
+                .filter(|r| on_row(*r))
+                .or_else(|| on_row(bar).then_some(bar))
+            {
+                blend(l, r.min((obstacle.x * K) as i32));
+                blend(l.max(((obstacle.x + obstacle.w) * K).ceil() as i32), r);
             } else {
                 blend(l, r);
             }
@@ -137,7 +148,13 @@ impl App {
         let stamp = Stamp::render(group, &mut self.board, v, origin);
         let book = &self.books[self.idx];
         self.board.paper(book, self.pdf.as_ref(), v);
-        group.background(&mut self.board, book.items(), v);
+        for (i, l) in book.page().stack().enumerate() {
+            if i == book.page().active {
+                group.background(&mut self.board, &l.items, v)
+            } else if !l.hidden {
+                self.board.ink(&l.items, v)
+            }
+        }
         if stamp.is_none() {
             let shifted = View {
                 dx: v.dx + dx,
@@ -181,7 +198,7 @@ impl App {
         };
         let mut dirty = union(shift(old), shift(pos)).grow(1.);
         if first {
-            if let Some(panel) = self.lasso.panel(v) {
+            if let Some(panel) = self.lasso_panel() {
                 dirty = union(dirty, panel.grow(5.));
             }
         }
@@ -195,6 +212,11 @@ impl App {
         {
             self.prepare_group(origin, dx, dy);
         }
+        let rail = self
+            .rail
+            .area(self.b())
+            .filter(|_| !self.focus)
+            .map(|r| r.grow(4.));
         let Some(preview) = self.lasso.preview.as_mut() else {
             return;
         };
@@ -203,9 +225,9 @@ impl App {
             .composite(dirty, 4, first || preview.stamp.is_none(), |gray| {
                 if let Some(stamp) = &mut preview.stamp {
                     if !first {
-                        stamp.transfer(gray, old, self.focus, true);
+                        stamp.transfer(gray, old, self.focus, rail, true);
                     }
-                    stamp.transfer(gray, pos, self.focus, false);
+                    stamp.transfer(gray, pos, self.focus, rail, false);
                 }
             });
     }

@@ -72,6 +72,9 @@ pub fn copy(mut from: impl Read, dest: &Path, expected: Option<u64>) -> R<String
 pub fn encode(b: &Book) -> R<Vec<u8>> {
     let mut stable = b.clone();
     stable.pos = 0;
+    for p in &mut stable.pages {
+        p.active = 0;
+    }
     let data = serde_json::to_vec(&stable)?;
     if data.len() as u64 > CAP {
         return Err("Notebook data exceeds 16 MiB".into());
@@ -112,7 +115,12 @@ pub fn publish(b: &Book, map: &layout::Layout, state: &mut Value, assets: &Value
     let native = hash(&data);
     data.pop();
     if b.pdf.is_empty() {
-        data.extend_from_slice(br#","folio_notebook":1"#);
+        // Older editors reject layered companions rather than flattening them.
+        data.extend_from_slice(if b.layered {
+            br#","folio_notebook":2"#
+        } else {
+            br#","folio_notebook":1"#
+        });
     }
     data.extend_from_slice(br#","folio_assets":"#);
     serde_json::to_writer(&mut data, assets)?;
@@ -152,7 +160,9 @@ pub fn receive(map: &layout::Layout, wire: &str, state: &mut Value) -> R<bool> {
     }
     if incoming.id != id
         || incoming.demo
-        || (!pdf && (assets.folio_notebook != 1 || original.try_exists()?))
+        || (!pdf
+            && (assets.folio_notebook != if incoming.layered { 2 } else { 1 }
+                || original.try_exists()?))
         || (pdf
             && (assets.folio_notebook != 0
                 || incoming.pdf != format!("{}.pdf", &digest(&original)?[..24])))
@@ -173,12 +183,29 @@ pub fn receive(map: &layout::Layout, wire: &str, state: &mut Value) -> R<bool> {
             Some(fs::metadata(&original)?.len()),
         )?;
     }
+    // A newly received layered page should open on a visible drawing layer.
+    if incoming.layered {
+        for p in &mut incoming.pages {
+            let i = (0..=p.layers.len()).rev().find(|&i| !p.layer(i).hidden);
+            p.active = i.unwrap_or(0);
+        }
+    }
     if native.try_exists()? {
         let mut old = Book::load(&native)?;
         if old.pdf != incoming.pdf {
             return Err("PDF identity collision".into());
         }
         incoming.pos = old.pos.min(incoming.pages.len() - 1);
+        for (p, prior) in incoming.pages.iter_mut().zip(&old.pages) {
+            if prior.layers.len() != p.layers.len() {
+                continue;
+            }
+            p.active = prior.active.min(p.layers.len());
+            if p.layer(p.active).hidden {
+                let first = p.stack().position(|l| !l.hidden).unwrap_or_default();
+                p.active = first;
+            }
+        }
         let current = hash(&encode(&old)?);
         if current != incoming_hash && state[id]["native"] != current {
             old.id = unique();

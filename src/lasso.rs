@@ -12,6 +12,11 @@ const WAIT: &str = "inkWait";
 const REVIEW: &str = "inkReview";
 const EDIT: &str = "inkDraft";
 
+pub struct Clipboard {
+    items: Vec<Item>,
+    bounds: Area,
+}
+
 #[derive(Default)]
 pub struct Lasso {
     pick: Option<Group>,
@@ -214,7 +219,49 @@ impl App {
         }
         Err("Text exceeds the page · shorten it or select less ink".into())
     }
+    fn paste_ink(&mut self, x: f32, y: f32) -> R<()> {
+        let Some(clip) = &self.clipboard else {
+            return Ok(());
+        };
+        if !self.b().writable() {
+            return Err("Show this layer before pasting".into());
+        }
+        let (u, v) = self.view.from(x, y);
+        let mut bounds = clip.bounds;
+        let mut dx = u - bounds.x - bounds.w / 2.;
+        let mut dy = v - bounds.y - bounds.h / 2.;
+        if !self.b().is_pdf() {
+            if bounds.w > SHEET.w || bounds.h > SHEET.h {
+                return Err("Selection is larger than the page".into());
+            }
+            dx = dx.clamp(-bounds.x, SHEET.w - bounds.w - bounds.x);
+            dy = dy.clamp(-bounds.y, SHEET.h - bounds.h - bounds.y);
+        }
+        bounds.x += dx;
+        bounds.y += dy;
+        let mut items = clip.items.clone();
+        for o in &mut items {
+            o.shift(dx, dy)
+        }
+        let start = self.b().items().len();
+        self.clear_picks();
+        self.msg.clear();
+        self.remember(History::Cut(start));
+        self.lasso.pick = Some(Group::pasted(start, &items, bounds));
+        self.bm().items_mut().extend(items);
+        self.tool = TOOL;
+        self.save()
+    }
     pub fn lasso_action(&mut self, cmd: &str) -> R<bool> {
+        if let Some((x, y)) = self.paste_target.take() {
+            if cmd == "inkPaste" {
+                self.paste_ink(x, y)?;
+                return Ok(true);
+            }
+            if cmd == "deselect" {
+                return Ok(true);
+            }
+        }
         if self.menu == "edit" && self.entry.mode == EDIT {
             match cmd {
                 "done" | "close" => {
@@ -259,6 +306,24 @@ impl App {
             return Ok(false);
         }
         match cmd {
+            "inkCopy" | "inkCut" => {
+                let group = self.lasso.pick.as_ref().unwrap();
+                self.clipboard = Some(Clipboard {
+                    items: group.selected().cloned().collect(),
+                    bounds: group.bounds,
+                });
+                let cut = cmd == "inkCut";
+                if cut {
+                    self.lasso_commit(None, None)?
+                } else {
+                    self.clear_picks()
+                }
+                self.say(if cut {
+                    "Cut · Hold a finger on the page to paste"
+                } else {
+                    "Copied · Hold a finger on the page to paste"
+                });
+            }
             "inkDelete" | "remove" => self.lasso_commit(None, None)?,
             "inkTranscribe" => self.transcribe_ink()?,
             "deselect" | "close" => {

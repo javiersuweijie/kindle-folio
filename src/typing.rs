@@ -65,7 +65,24 @@ impl Entry {
         };
     }
 
+    fn inset(&self) -> f32 {
+        if self.mode == "layerName" {
+            149.
+        } else {
+            LEFT
+        }
+    }
+    fn width(&self) -> f32 {
+        if self.mode == "layerName" {
+            445.
+        } else {
+            WIDTH
+        }
+    }
     fn top(&self) -> f32 {
+        if self.mode == "layerName" {
+            return 306.;
+        }
         if self.mode == "md" {
             90.
         } else {
@@ -73,6 +90,9 @@ impl Entry {
         }
     }
     fn capacity(&self) -> usize {
+        if self.mode == "layerName" {
+            return 2;
+        }
         if self.mode == "md" {
             14
         } else if self.mode.starts_with("dav-") {
@@ -118,14 +138,15 @@ impl Entry {
             let mut width = 0.;
             let s = para.strip_suffix('\r').unwrap_or(para);
             for word in s.split_inclusive(' ') {
-                if width > 0. && !self.masked() && width + g.width(word, SIZE, FONT) > WIDTH {
+                if width > 0. && !self.masked() && width + g.width(word, SIZE, FONT) > self.width()
+                {
                     out.push(begin..p);
                     begin = p;
                     width = 0.;
                 }
                 for c in word.chars() {
                     let w = self.advance(g, c);
-                    if width + w > WIDTH {
+                    if width + w > self.width() {
                         out.push(begin..p);
                         begin = p;
                         width = 0.;
@@ -144,7 +165,14 @@ impl Entry {
     }
 
     fn place(&self, g: &Board, r: &Range<usize>, x: f32) -> usize {
-        r.start + nearest(g, &self.text[r.clone()], x - LEFT, SIZE, self.masked())
+        r.start
+            + nearest(
+                g,
+                &self.text[r.clone()],
+                x - self.inset(),
+                SIZE,
+                self.masked(),
+            )
     }
 
     pub fn index_at(&self, g: &Board, x: f32, y: f32) -> usize {
@@ -174,7 +202,7 @@ impl Entry {
         });
         let start = previous
             .filter(|&old| cur >= old && cur < old + count)
-            .unwrap_or_else(|| cur.saturating_sub(count - 3))
+            .unwrap_or_else(|| cur.saturating_sub(count.saturating_sub(3)))
             .min(lines.len().saturating_sub(count));
         let selection = self.selection();
         lines
@@ -218,21 +246,21 @@ impl Entry {
 }
 
 impl Line {
-    fn draw(&self, g: &mut Board, y: f32) {
-        let x = |at| LEFT + g.width(&self.label[..at], SIZE, FONT);
+    fn draw(&self, g: &mut Board, left: f32, y: f32) {
+        let x = |at| left + g.width(&self.label[..at], SIZE, FONT);
         let caret = self.caret.map(x);
         // Fast E Ink text updates are 1-bit. Use inverse text, since a
         // translucent gray highlight disappears in that refresh mode.
         if !self.selected.is_empty() || self.newline {
             let r = &self.selected;
-            let (left, right) = (x(r.start), x(r.end));
+            let (highlight, right) = (x(r.start), x(r.end));
             let extra = if self.newline { 7. } else { 0. };
-            g.fill(a(left, y + 1., right - left + extra, 27.), BLACK);
-            g.text(&self.label[..r.start], LEFT, y + 21., SIZE, FONT, BLACK);
-            g.text(&self.label[r.clone()], left, y + 21., SIZE, FONT, 255);
+            g.fill(a(highlight, y + 1., right - highlight + extra, 27.), BLACK);
+            g.text(&self.label[..r.start], left, y + 21., SIZE, FONT, BLACK);
+            g.text(&self.label[r.clone()], highlight, y + 21., SIZE, FONT, 255);
             g.text(&self.label[r.end..], right, y + 21., SIZE, FONT, BLACK);
         } else {
-            g.text(&self.label, LEFT, y + 21., SIZE, FONT, BLACK);
+            g.text(&self.label, left, y + 21., SIZE, FONT, BLACK);
         }
         if let Some(x) = caret {
             g.fill(a(x, y + 1., 1.6, 25.), BLACK)
@@ -249,7 +277,7 @@ impl App {
             .map(|c| e.advance(&self.board, c))
             .sum::<f32>();
         let r = &lines[cur.saturating_add_signed(dy).min(lines.len() - 1)];
-        e.cursor = e.place(&self.board, r, LEFT + col);
+        e.cursor = e.place(&self.board, r, e.inset() + col);
         e.mark = None;
     }
 
@@ -257,12 +285,17 @@ impl App {
         let e = &mut self.entry;
         let g = &mut self.board;
         g.hit(
-            a(16., e.top() - 6., 712., HEIGHT * e.capacity() as f32 + 10.),
+            a(
+                e.inset() - 10.,
+                e.top() - 6.,
+                e.width() + 20.,
+                HEIGHT * e.capacity() as f32 + 10.,
+            ),
             "caret",
         );
         e.lines = e.visible(g, false);
         for (i, line) in e.lines.iter().enumerate() {
-            line.draw(g, e.top() + HEIGHT * i as f32);
+            line.draw(g, e.inset(), e.top() + HEIGHT * i as f32);
         }
     }
 
@@ -290,14 +323,14 @@ impl App {
         }
         if bottom > 0 {
             let r = a(
-                22.,
+                e.inset() - 6.,
                 e.top() + HEIGHT * top as f32,
-                700.,
+                e.width() + 12.,
                 HEIGHT * (bottom - top) as f32,
             );
             g.fill(r, BG);
             for (i, line) in lines.iter().enumerate().take(bottom).skip(top) {
-                line.draw(g, e.top() + HEIGHT * i as f32);
+                line.draw(g, e.inset(), e.top() + HEIGHT * i as f32);
             }
             g.publish_region(r, 2);
         }

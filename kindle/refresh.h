@@ -211,16 +211,20 @@ static void update(Box b,int fast,int flash){
         if(!m)display_failed=1;
     }else track_standard(m);
 }
+// A pan moves several million pixels. Let the input loop skip preparing
+// a frame while the panel is busy, without ever throttling ink or lift.
+int folio_drag_busy(void){
+    if(!fence.running||(!src[0].sent&&!src[1].sent))return 0;
+    pthread_mutex_lock(&fence.lock);
+    bool behind=!fence.failed && fence.count>=2;
+    pthread_mutex_unlock(&fence.lock);
+    return behind;
+}
 static void drain_preview(uint64_t now){
     if(empty(pending))return;
     // Large moves can take longer than a frame. Keep the newest pixels in
     // the pending region instead of queuing a trail of stale positions.
-    if(drag_pending && fence.running && (src[0].sent||src[1].sent)){
-        pthread_mutex_lock(&fence.lock);
-        bool behind=!fence.failed && fence.count>=2;
-        pthread_mutex_unlock(&fence.lock);
-        if(behind){next_preview=now+8;return;}
-    }
+    if(drag_pending&&folio_drag_busy()){next_preview=now+8;return;}
     update(pending,1,0);
     drag_pending=false;
     pending=(Box){0};
@@ -235,7 +239,7 @@ static uint8_t bw(uint8_t gray,int x,int y,int mode){
 // Wait for the menu to close so a forced cleanup shows the notebook.
 void folio_request_refresh(void){refresh_requested=true;}
 // 0 regular UI, 1 live ink, 2 text row, 3 deferred undo/redo indicators,
-// 4 moving lasso. A drag needs live DU, but never switches on MTK pen mode.
+// 4 lasso or navigation. Live DU without switching on MTK pen mode.
 // Its final mode-0 frame settles the entire path, even after a reversal.
 void folio_display(const uint8_t *data,int x,int y,int w,int h,int mode){
     if(!mem||x<0||y<0||w<=0||h<=0||w>W-x||h>H-y||display_failed)return;

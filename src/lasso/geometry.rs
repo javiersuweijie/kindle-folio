@@ -215,6 +215,18 @@ pub(super) struct Group {
     pub bounds: Area,
 }
 impl Group {
+    pub(super) fn pasted(start: usize, items: &[Item], bounds: Area) -> Self {
+        let parts = items
+            .iter()
+            .enumerate()
+            .map(|(j, item)| Part {
+                idx: start + j,
+                inside: vec![item.clone()],
+                outside: vec![],
+            })
+            .collect();
+        Self { parts, bounds }
+    }
     pub fn select(board: &Board, items: &[Item], trace: &Item) -> Option<Self> {
         if trace.points.len() < 3 || trace.rect.w < 1. || trace.rect.h < 1. {
             return None;

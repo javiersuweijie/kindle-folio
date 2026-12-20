@@ -1,3 +1,3 @@
-Kindle Scribe shows a Sleeping message over your notebook or PDF on supported devices without a PIN.
-Your page stays visible by default. Turn off Show page during sleep in Settings for the Kindle wallpaper.
-Kindle still handles sleep and PIN entry. Automatic return and wake sync work as before.
+Upgrade a notebook to layers from the … menu. Update every linked Folio app first.
+Copy or cut a lasso selection, then hold a finger on the page to paste.
+Scribe uses lighter previews for zoom and pan, and checks for late wallpaper redraws during sleep.

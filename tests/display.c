@@ -273,20 +273,28 @@ static void test_sleep_card(void){
     canvas[W*H-1]=18;
     unsigned prior=marker;
     card_bytes=(W+12)*H-1;
-    assert(folio_sleep_card(canvas,sizeof canvas,sleep_fd,boot)<0);
+    assert(folio_sleep_card(canvas,sizeof canvas,sleep_fd,boot,0,0)<0);
     card_bytes++;
-    assert(folio_sleep_card(canvas,sizeof canvas-1,sleep_fd,boot)<0);
-    assert(folio_sleep_card(canvas,sizeof canvas,sleep_fd,boot-500)<0);
+    assert(folio_sleep_card(canvas,sizeof canvas-1,sleep_fd,boot,0,0)<0);
+    assert(folio_sleep_card(canvas,sizeof canvas,sleep_fd,boot-500,0,0)<0);
     screen.bpp=32;
-    assert(folio_sleep_card(canvas,sizeof canvas,sleep_fd,boot)<0);
+    assert(folio_sleep_card(canvas,sizeof canvas,sleep_fd,boot,0,0)<0);
     screen.bpp=8;
     assert(framebuffer[0]==89&&marker==prior);
-    assert(folio_sleep_card(canvas,sizeof canvas,sleep_fd,boot)==0);
+    assert(folio_sleep_card(canvas,sizeof canvas,sleep_fd,boot,0,0)==0);
     assert(marker==prior+1&&framebuffer[0]==244&&framebuffer[W]==89);
     assert(framebuffer[card_bytes-13]==18&&card_closed==3);
+    assert(folio_sleep_card(canvas,sizeof canvas,sleep_fd,boot,0,1)==1);
+    assert(marker==prior+1);
     wake_during_map=1;framebuffer[0]=42;
-    assert(folio_sleep_card(canvas,sizeof canvas,sleep_fd,boot)<0);
-    assert(framebuffer[0]==42&&marker==prior+1&&card_closed==4);
+    assert(folio_sleep_card(canvas,sizeof canvas,sleep_fd,boot,0,0)<0);
+    assert(framebuffer[0]==42&&marker==prior+1&&card_closed==5);
+    wake_during_map=0;
+    assert(ftruncate(sleep_fd,0)==0);
+    assert(folio_sleep_card(canvas,sizeof canvas,sleep_fd,boot,0,0)<0);
+    assert(folio_sleep_card(canvas,sizeof canvas,sleep_fd,boot,1,0)==0);
+    assert(pwrite(sleep_fd,"outOfScreenSaver 1\n",19,0)==19);
+    assert(folio_sleep_card(canvas,sizeof canvas,sleep_fd,boot,1,1)<0);
     fclose(f);
     puts("PASS sleep card, padded framebuffer, short buffer, suspend gap and wake during FBInk setup");
 }
@@ -388,6 +396,7 @@ int main(void){
     folio_display(canvas,80,700,80,42,4);
     assert(marker==start_drag+1 && !empty(pending));
     next_preview=0; service_display();
+    assert(folio_drag_busy());
     assert(marker==start_drag+2 && region.x0<=97 && region.x1>133);
     assert(mem[720*W+97]==255 && mem[720*W+123]==255 && mem[720*W+133]==0);
     // Queue an unsubmitted last motion, then cancel back to the original.
@@ -399,6 +408,7 @@ int main(void){
     assert(marker==start_drag+2 && drag_pending && !empty(pending));
     busy=false;
     ready();
+    assert(!folio_drag_busy());
     src[0].sent=0;
     folio_display(canvas,0,0,W,H,0);
     assert(marker==start_drag+3 && !stylus && cfg.wfm_mode==WFM_GL16 && !cfg.is_flashing);

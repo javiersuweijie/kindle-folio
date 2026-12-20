@@ -104,7 +104,7 @@ jobs:
           cargo test --locked --release
           cargo build --locked --release
           export FOLIO_BIN="$PWD/target/release/folio"
-          for suite in sidebar shapes pens text_edit lasso lasso_preview editor markdown international eink pdf_view trash vault open_sync; do
+          for suite in sidebar shapes pens text_edit layers lasso lasso_preview editor markdown international eink pdf_view trash vault open_sync; do
             python3 "tests/$suite.py" "$FOLIO_BIN"
           done
           (cd worker && npm ci && npm test)
@@ -123,6 +123,9 @@ jobs:
           python3 tests/runtime_update.py
           cc -O2 -Wall -Wextra -Werror -pthread -ffunction-sections -fdata-sections -Wl,--gc-sections -Ikindle/FBInk tests/display.c -o build/test-display
           build/test-display
+          cargo test --locked --release --features kindle
+          cargo build --locked --release --features kindle
+          python3 tests/pan_preview.py target/release/folio
       - uses: actions/upload-artifact@v4
         with:
           name: kindle
