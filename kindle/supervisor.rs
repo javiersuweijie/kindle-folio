@@ -87,15 +87,59 @@ fn pin() -> bool {
         .try_exists()
         .unwrap_or(true)
 }
-fn compatible() -> bool {
-    let version = fs::read_to_string(system("/etc/prettyversion.txt")).unwrap_or_default();
-    has("scribe")
-        && version.split_ascii_whitespace().any(|s| {
-            let mut parts = s.split('.');
-            parts.next() == Some("5")
-                && matches!(parts.next(), Some("16" | "17" | "18" | "19"))
-                && parts.all(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
-        })
+// Keep the numeric firmware token separate from the Bellatrix3 hardware
+// probe. Never log the full file or accept a build number as a fallback.
+fn parse_firmware(text: &str) -> Option<&str> {
+    let version = text
+        .split_ascii_whitespace()
+        .find(|s| s.as_bytes()[0].is_ascii_digit())?;
+    (version.len() <= 48
+        && version.contains('.')
+        && version
+            .split('.')
+            .all(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit())))
+    .then_some(version)
+}
+fn firmware() -> String {
+    match fs::read_to_string(system("/etc/prettyversion.txt")) {
+        Ok(text) => parse_firmware(&text).unwrap_or("unrecognized").to_owned(),
+        Err(_) => "unreadable".to_owned(),
+    }
+}
+fn firmware_supported(version: &str) -> bool {
+    // Only this 5.20 build is under test. Keep other new firmware conservative.
+    version == "5.20.2.0.1"
+        || matches!(
+            version.strip_prefix("5.").and_then(|v| v.split('.').next()),
+            Some("16" | "17" | "18" | "19")
+        )
+}
+
+#[test]
+fn scribe_firmware_policy() {
+    for version in ["5.16", "5.17.0", "5.18.2", "5.19.4.0.1", "5.20.2.0.1"] {
+        let pretty = format!("Kindle {version} (123456789)\n");
+        assert_eq!(parse_firmware(&pretty), Some(version));
+        assert!(firmware_supported(version));
+    }
+    for raw in [
+        "",
+        "Kindle 5.20.2.0.1-dev",
+        "5.19.",
+        "5.19..1",
+        "Kindle 5.20.2.0.10",
+        "5.20",
+        "5.20.2",
+        "5.20.2.0.1.0",
+        "5.20.2.0.2",
+        "5.21.0 5.19.1",
+        "6.0",
+    ] {
+        assert!(
+            !parse_firmware(raw).is_some_and(firmware_supported),
+            "{raw}"
+        );
+    }
 }
 fn off() -> bool {
     crate::updates::safe_mode()
@@ -622,7 +666,7 @@ const LIMITS: (u64, u64, u64) = (40_000, 15_000, 250);
 const LIMITS: (u64, u64, u64) = (950, 650, 25);
 #[derive(Default)]
 struct Handoff {
-    allowed: bool,
+    auto_return: bool,
     card: Option<fs::File>,
     guard: Ledger,
 }
@@ -649,36 +693,47 @@ fn supervise(
         yield_screen();
         return 1;
     }
-    let mut hybrid = watched && state.is_some() && compatible() && !off();
-    handoff.allowed = watched && state.as_deref() == Some("active") && may_resume();
-    if !handoff.allowed {
-        eprintln!(
-            "Power: automatic return unavailable ({})",
-            if !watched {
-                "power watcher unavailable"
-            } else if state.as_deref() != Some("active") {
-                "power state unknown"
-            } else {
-                wake::disabled_reason().unwrap_or("policy changed")
-            }
-        );
+    let scribe = has("scribe");
+    let version = firmware();
+    let supported = firmware_supported(&version);
+    let fallback = off();
+    let active = state.as_deref() == Some("active");
+    // UI ownership can fail or be rolled back without disabling wake.
+    // A disabled card or an unavailable Blanket service must also leave
+    // the wake listener operational. PIN and recovery policy still win.
+    let mut hybrid = watched && active && scribe && supported && !fallback;
+    let reason = if !watched {
+        Some("power watcher unavailable")
+    } else if !active {
+        Some("power state unknown")
+    } else {
+        wake::disabled_reason(scribe, supported)
+    };
+    handoff.auto_return = reason.is_none();
+    if let Some(reason) = reason {
+        eprintln!("Power: automatic return unavailable ({reason})");
     }
     eprintln!(
-        "Supervisor armed: watcher={watched} active={} scribe={} fallback={} hybrid={hybrid}",
-        state.is_some(),
-        compatible(),
-        off()
+        "Supervisor armed: watcher={watched} active={active} scribe={scribe} firmware={version} supported={supported} fallback={fallback} hybrid={hybrid} auto_return={}",
+        handoff.auto_return
     );
     if state.is_some() && !mark("can-probe") {
         return 1;
     }
     let mut cmd = Command::new(editor_path);
     cmd.arg("--device");
-    let input = if handoff.allowed {
+    let input = if handoff.auto_return {
         wake::card_input(&mut cmd, &mut handoff.card)
     } else {
         Stdio::null()
     };
+    // The user can toggle the card while editing, so provision the anonymous
+    // descriptor independently of that setting and check it again on sleep.
+    eprintln!(
+        "Sleep: card_enabled={} buffer_ready={} (screen checked again at sleep)",
+        crate::resume::card_enabled(),
+        handoff.card.is_some()
+    );
     let Ok(mut editor) = spawn_with_input(cmd, input) else {
         eprintln!("Editor: spawn failed");
         return 1;
@@ -723,7 +778,7 @@ fn supervise(
             // For an eligible handoff, keep only the renderers we already
             // own paused. Never stop anything new at a power boundary.
             if lost
-                || !handoff.allowed
+                || !handoff.auto_return
                 || !may_resume()
                 || has("request")
                 || handoff.card.is_none()
@@ -807,11 +862,17 @@ fn supervise(
                 // Kindle's window manager can submit a wallpaper frame
                 // before the sleep event. Arm while power is confirmed active,
                 // under the same durable ownership checks as the status bars.
-                sleep_display = handoff.allowed
+                sleep_display = handoff.auto_return
                     && handoff.card.is_some()
                     && crate::resume::card_enabled()
                     && may_resume()
-                    && wake::standard_screen();
+                    && match wake::standard_screen() {
+                        Ok(()) => true,
+                        Err(why) => {
+                            eprintln!("Sleep: initial screen check skipped ({why}), will recheck on sleep");
+                            false
+                        }
+                    };
                 prepared = true;
                 rollback = !ledger.prepare();
                 if !watcher.alive() {
@@ -887,7 +948,7 @@ fn supervise(
         && has("sleep")
         && has("released")
         && !has("request")
-        && handoff.allowed
+        && handoff.auto_return
         && may_resume()
         && watcher.alive()
         && crate::resume::card_enabled()
@@ -984,12 +1045,12 @@ pub fn run() -> i32 {
         if !has("sleep") {
             break code;
         }
-        if !clean || !handoff.allowed || !has("released") || has("request") {
+        if !clean || !handoff.auto_return || !has("released") || has("request") {
             // Never clear an unrecovered ledger left by the editor supervisor.
             if handoff.guard.changed() && !handoff.guard.restore() {
                 break 1;
             }
-            let reason = wake::disabled_reason().unwrap_or(if !handoff.allowed {
+            let reason = wake::current_reason().unwrap_or(if !handoff.auto_return {
                 "listener or startup state unavailable"
             } else if has("request") {
                 "close requested"

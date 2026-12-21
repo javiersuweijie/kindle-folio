@@ -22,14 +22,14 @@ pub(super) fn report(reason: &str) {
     }
 }
 
-pub(super) fn disabled_reason() -> Option<&'static str> {
+pub(super) fn disabled_reason(scribe: bool, supported: bool) -> Option<&'static str> {
     if stopping() {
         Some("stopping")
     } else if off() {
         Some("compatibility, safe or recovery mode")
-    } else if !has("scribe") {
+    } else if !scribe {
         Some("missing Scribe hardware probe")
-    } else if !compatible() {
+    } else if !supported {
         Some("unsupported firmware")
     } else if Path::new("wake-resume-off").try_exists().unwrap_or(true) {
         Some("wake-resume-off")
@@ -40,12 +40,16 @@ pub(super) fn disabled_reason() -> Option<&'static str> {
     }
 }
 
+pub(super) fn current_reason() -> Option<&'static str> {
+    disabled_reason(has("scribe"), firmware_supported(&firmware()))
+}
+
 pub(super) fn may_resume() -> bool {
-    disabled_reason().is_none()
+    current_reason().is_none()
 }
 
 fn policy() -> Outcome<()> {
-    match disabled_reason() {
+    match current_reason() {
         Some(reason) => Err(reason),
         None => Ok(()),
     }
@@ -331,19 +335,20 @@ pub(super) fn card_input(cmd: &mut Command, card: &mut Option<fs::File>) -> Stdi
     Stdio::null()
 }
 
-fn plain_screensaver(modules: &str) -> bool {
-    // Fail closed for missing, truncated or ad-supported Blanket module lists.
-    modules.len() < 1024
-        && !modules.contains("ad_screensaver")
-        && modules
-            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-            .any(|name| name == "screensaver")
-}
-
-pub(super) fn standard_screen() -> bool {
-    command("lipc-get-prop", &["-s", "com.lab126.blanket", "load"], 450)
-        .as_deref()
-        .is_some_and(plain_screensaver)
+pub(super) fn standard_screen() -> Outcome<()> {
+    // A missing, truncated or ad-supported module list only vetoes the card.
+    let modules = command("lipc-get-prop", &["-s", "com.lab126.blanket", "load"], 450)
+        .ok_or("Blanket unavailable")?;
+    if modules.len() >= 1024 || modules.contains("ad_screensaver") {
+        return Err("truncated or ad-supported screensaver list");
+    }
+    if !modules
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .any(|name| name == "screensaver")
+    {
+        return Err("standard screensaver unconfirmed");
+    }
+    Ok(())
 }
 
 pub(super) fn complete(frame: Option<&fs::File>) -> bool {
@@ -358,8 +363,11 @@ fn present_card(
     check: bool,
 ) -> Outcome<bool> {
     const SIZE: usize = (crate::W * crate::H) as usize;
-    if !crate::resume::card_enabled() || !complete(Some(frame)) {
-        return Err("disabled or incomplete card");
+    if !crate::resume::card_enabled() {
+        return Err("sleep card disabled");
+    }
+    if !complete(Some(frame)) {
+        return Err("incomplete sleep frame");
     }
     let button = match edges(events)? {
         Edges::Sleep => false,
@@ -381,9 +389,7 @@ fn present_card(
         Ok(())
     };
     eligible()?;
-    if !standard_screen() {
-        return Err("standard screensaver unconfirmed");
-    }
+    standard_screen()?;
     let mut bytes = vec![0; SIZE];
     frame
         .read_exact_at(&mut bytes, 0)

@@ -81,7 +81,7 @@ for i in range(900):
     (s/'alive').write_text(str(i))
     if (s/'sleep').exists() or (s/'power').exists():
         (s/'released').touch()
-        if case.startswith('card') or case.startswith('burst'):
+        if (case.startswith('card') or case.startswith('burst')) and not P('sleep-card-off').exists():
             assert os.environ.get('FOLIO_SLEEP_CARD')=='1'
             size=1860*2480-(case=='cardShort')
             assert os.pwrite(0,b'Z'*size,0)==size
@@ -137,7 +137,7 @@ case "$*" in
     *) echo 'splash, screensaver, lowbatt';;
   esac ;;
 "-s com.lab126.pillow disableEnablePillow")
-  case "$CASE" in writeonly|missing) exit 1;;slow) exec sleep 10;;esac
+  case "$CASE" in writeonly|missing|cardNoUI) exit 1;;slow) exec sleep 10;;esac
   cat sys/pillow ;;
 *) exit 9 ;;
 esac
@@ -186,7 +186,7 @@ def fixture(d,case,guard,prepare=None):
     pro=None
     try:
         names=['statusbar','chromebar','awesome','usbstatus','powerchrome']
-        if case in ('missing','slow','writeonly'):names=names[3:]
+        if case in ('missing','slow','writeonly','cardNoUI'):names=names[3:]
         for name in names:
             dest=d/'bin'/name
             shutil.copyfile(shutil.which('sleep'),dest)
@@ -413,23 +413,56 @@ def burst_test(d,case,guard):
             assert 'received ordered' in (d/'folio-v2.log').read_text()
         print('PASS',case,flush=True)
 
-def card_test(d,case,guard):
+def firmware_test(d,case,guard,version,reason):
+    # A valid hardware probe and unsupported firmware must have distinct logs.
+    d.mkdir()
+    def setup(env):
+        f=d/'sys/etc/prettyversion.txt'
+        if version is None:f.unlink()
+        else:put(f,'Kindle '+version+' (12345)')
+    with fixture(d,case,guard,setup) as (proc,children):
+        await_condition(lambda:(d/'session/alive').exists(),'editor without auto return')
+        put(d/'sys/dev/fb0','WALLPAPER')
+        put(d/'sys/state','screenSaver')
+        put(d/'event','goingToScreenSaver 2')
+        assert proc.wait(timeout=6)==0
+        log=(d/'folio-v2.log').read_text()
+        assert f"scribe={str(case!='otherdevice').lower()} firmware={version or 'unreadable'}" in log
+        assert 'auto_return=false' in log and 'buffer_ready=false' in log
+        assert 'automatic return unavailable ('+reason+')' in log
+        assert 'Manual return · '+reason in (d/'last-wake.log').read_text()
+        assert (d/'sys/dev/fb0').read_text()=='WALLPAPER'
+        assert all(state(c.pid)!='T' for c in children.values())
+        if case!='pin':
+            assert 'hybrid=false' in log and not (d/'changes').exists()
+        print('PASS firmware',version,reason,flush=True)
+
+def card_test(d,case,guard,version='5.18.2'):
     d.mkdir()
     panel=d/'sys/dev/fb0'
     session=d/'session'
     def log():return (d/'folio-v2.log').read_text()
-    with fixture(d,case,guard) as (proc,children):
+    def setup(env):
+        put(d/'sys/etc/prettyversion.txt','Kindle '+version+' (12345)')
+        if case=='cardOff':(d/'sleep-card-off').touch()
+    def ready():
+        if case=='cardNoUI':return (session/'alive').exists() and 'no reliable Pillow' in log()
+        return (session/'quiet').exists()
+    with fixture(d,case,guard,setup) as (proc,children):
         for cycle in range(2 if case=='card' else 1):
-            await_condition(lambda:(session/'quiet').exists(),'card editor')
+            await_condition(ready,'card editor')
+            assert f'scribe=true firmware={version} supported=true' in log()
+            assert 'hybrid=true auto_return=true' in log()
             editor=(d/'editorpid').read_text()
             if case=='card':
                 assert state(children['awesome'].pid)=='T' and 'guarded sleep display armed' in log()
-            if case=='cardOff':(d/'sleep-card-off').touch()
+            if case=='cardOff':assert 'card_enabled=false' in log()
             panel.write_text('WALLPAPER')
             put(d/'sys/state','readyToSuspend' if case=='cardDeep' else 'screenSaver')
             if not cycle:put(session/'power','button' if case=='cardButton' else '')
             if case=='cardDelayed':put(d/'sys/state','active')
-            if case not in ('cardButton','cardUnverified'):put(d/'event','goingToScreenSaver 2')
+            if case not in ('cardButton','cardUnverified'):
+                put(d/'event','goingToScreenSaver 4' if cycle else 'goingToScreenSaver 2')
             if case=='cardDelayed':
                 await_condition(lambda:'screensaver confirmed' in log(),'first event before power state')
                 time.sleep(.09)
@@ -437,10 +470,11 @@ def card_test(d,case,guard):
                 put(d/'sys/state','screenSaver')
             await_condition(lambda:log().count('Sleep: submitted')+log().count('Sleep: keeping')>cycle,'card decision')
             assert (session/'released').exists() and not (d/'home-log').exists()
-            if case in ('card','cardButton','cardLatePin','cardCrash','cardLateWake','cardDelayed'):
+            if case in ('card','cardButton','cardLatePin','cardCrash','cardLateWake','cardDelayed','cardNoUI'):
                 assert log().count('submitted Sleeping')==cycle+1
                 assert panel.read_bytes()==b'Z'*(1860*2480)
-                assert (session/'owned').exists() and state(children['statusbar'].pid)=='T'
+                if case=='cardNoUI':assert not (session/'owned').exists()
+                else:assert (session/'owned').exists() and state(children['statusbar'].pid)=='T'
                 if case=='cardLateWake':
                     # Native power can change before the corresponding event.
                     put(d/'sys/state','active')
@@ -474,19 +508,22 @@ def card_test(d,case,guard):
             if case not in ('cardButton','cardUnverified'):(d/'event').unlink()
             panel.write_text('UNLOCK')
             put(d/'sys/state','active')
-            if case!='cardRace':put(d/'wake-event','outOfScreenSaver')
+            if case=='cardMissing':assert 'keeping native screen (Blanket unavailable)' in log()
+            if case=='cardOff':assert 'keeping native screen (sleep card disabled)' in log()
+            if case!='cardRace':put(d/'wake-event','outOfScreenSaver 6' if cycle else 'outOfScreenSaver')
             if case in ('cardPin','cardLatePin'):
                 assert proc.wait(timeout=5)==0 and panel.read_text()=='UNLOCK'
                 assert not (d/'home-log').exists()
                 break
-            await_condition(lambda:(session/'quiet').exists() and (d/'editorpid').read_text()!=editor,'card wake')
+            await_condition(lambda:ready() and (d/'editorpid').read_text()!=editor,'card wake')
+            await_condition(lambda:log().count('Resumed editor reached its first frame')>cycle,'resumed frame')
             assert panel.read_text()=='DRAWN' and (session/'panel').read_text()=='UNLOCK'
             (d/'wake-event').unlink()
         if case not in ('cardPin','cardLatePin'):
             (d/'close').touch()
             assert proc.wait(timeout=5)==0 and panel.read_text()=='HOME'
         assert not session.exists() and not (d/'unclean-v2').exists()
-        print('PASS',case,flush=True)
+        print('PASS',case,version,flush=True)
 
 if __name__=="__main__":
     with tempfile.TemporaryDirectory() as td:
@@ -515,6 +552,17 @@ if __name__=="__main__":
             except Exception:
                 print(case,(root/case/'folio-v2.log').read_text())
                 raise
+        # Repeat the real supervisor paths on the first 5.20 Scribe beta.
+        fw='5.20.2.0.1'
+        for case in ('card','cardButton','cardMissing','cardOff','cardNoUI','cardLatePin','cardCrash'):
+            card_test(root/('scribe-'+case),case,guard,fw)
+        for idx,(case,version,reason) in enumerate([
+                ('normal','5.20.2.0.2','unsupported firmware'),
+                ('normal',None,'unsupported firmware'),
+                ('otherdevice',fw,'missing Scribe hardware probe'),
+                ('pin',fw,'PIN enabled or policy unreadable'),
+                ('fallback',fw,'compatibility, safe or recovery mode')]):
+            firmware_test(root/f'policy-{idx}',case,guard,version,reason)
         if len(sys.argv)>1:
             script=Path(sys.argv[1]).resolve()
             assert b"__FOLIO_FILES__\n" in script.read_bytes()

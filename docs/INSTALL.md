@@ -46,7 +46,7 @@ If the connection fails, Folio retries after delays of 3, 10, 30 and 60 seconds.
 
 ### Sleep and wake
 
-On a first-generation Scribe with a recognized 5.16–5.19 firmware version, Folio can show **Sleeping** over your notebook or annotated PDF. Toolbars disappear. Menus and text editors get a plain background. The sleep image stays in memory and never enters the vault.
+On a first-generation Scribe running firmware 5.16–5.19 or exactly 5.20.2.0.1, Folio can show **Sleeping** over your notebook or annotated PDF. Toolbars disappear. Menus and text editors get a plain background. The sleep image stays in memory and never enters the vault.
 
 **Anyone nearby can read the page while the Scribe sleeps.** The feature defaults to on. To use the Kindle wallpaper, switch off **Sidebar → Settings → Show page during sleep** or close Folio and create an empty file called `folio/sleep-card-off` over USB. Remove the file to turn it back on. Either choice leaves automatic return and wake sync unchanged.
 
@@ -54,7 +54,9 @@ Folio watches Kindle’s sleep events and the physical power button. The button 
 
 Folio submits the sleep image early and checks the framebuffer again roughly 0.55 and 1.55 seconds after detecting sleep. Only a changed image triggers a repair. A later wallpaper refresh can still win. A PIN, an unknown screensaver, compatibility mode, a rapid wake, deep sleep before drawing or an uncertain power state leaves the display to Kindle. Home can appear briefly while Folio checks the wake event and restarts the editor.
 
-To diagnose a wallpaper issue, save `folio/folio-v2.log` before reopening manually. Look for `UI: guarded sleep display armed`, `Sleep: submitted Sleeping card`, `Sleep: repaired Sleeping card` or `Sleep: keeping native screen` and the surrounding `Power:` lines. These are reports from software. Check the actual screen after a few seconds.
+**Testing 5.20.2.0.1** — In **Settings → Sync & services → Software updates**, select **Beta**, check for updates and install. Tap **Close Folio**, launch Folio again and use **… → Close Folio** once to confirm the new runtime. Reopen and test sleep on a disposable page. The current beta still saves the page and starts a fresh editor on wake.
+
+To diagnose a wallpaper issue, save `folio/folio-v2.log` before reopening manually. Check the `folio-kindle-runtime/1` version. On firmware 5.20.2.0.1 the `Supervisor armed` line should include `scribe=true firmware=5.20.2.0.1 supported=true`. With no PIN and the default settings, look for `hybrid=true auto_return=true`. These indicate eligibility. Individual renderer and screen checks follow. `Sleep: card_enabled=true buffer_ready=true` means the editor can prepare an image. Look for `UI: guarded sleep display armed`, `Sleep: submitted Sleeping card`, `Sleep: repaired Sleeping card` or `Sleep: keeping native screen` and the surrounding `Power:` lines. These are reports from software. Check the actual screen after a few seconds.
 
 On a recognized Scribe without a PIN, Folio requires a sleep event or a power transition confirmed by the sleeping state, followed by an explicit `outOfScreenSaver` event. It allows up to six seconds for the device to settle, checks for a stable active screen, verifies the hardware and takes a fresh screen backup. It never sends a synthetic power press or requests Home on this path. A timer, a kernel wake or an active state alone cannot trigger a return.
 

@@ -2,6 +2,12 @@
 
 [Download the latest release](https://github.com/javiersuweijie/kindle-folio/releases/latest) · [Installation and recovery](docs/INSTALL.md)
 
+## 0.13.0-beta.2 · Scribe sleep on firmware 5.20.2.0.1
+
+- **Sleep and wake** — The first-generation Scribe can now use the Sleeping card and automatic return on firmware 5.20.2.0.1. Beta 1 treated that firmware as unsupported. Other unrecognized firmware stays in compatibility mode.
+- **Diagnostics** — The log reports hardware detection, firmware, UI suppression, sleep card availability and automatic return separately. A missing screensaver service can leave the wallpaper visible while still allowing Folio to reopen.
+- **Testing** — After installing in the app, reopen Folio and use **… → Close Folio** once to confirm the update before testing sleep. [Device checks and privacy settings](docs/INSTALL.md#sleep-and-wake). Sleep and recovery have been simulated. Physical Scribe verification is pending.
+
 ## 0.13.0-beta.1 · Layers, lasso clipboard and Kindle sleep
 
 - **Sketch in layers** — Choose **… → Upgrade to layers**. Draw and erase on the active layer, hide a draft or hold a thumbnail to rename or delete it. Back up your library and update every linked device first.

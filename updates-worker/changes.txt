@@ -1,3 +1,4 @@
-Upgrade a notebook to layers from the … menu. Update every linked Folio app first.
-Copy or cut a lasso selection, then hold a finger on the page to paste.
-Scribe uses lighter previews for zoom and pan, and checks for late wallpaper redraws during sleep.
+Scribe firmware 5.20.2.0.1 can now show Sleeping and return to Folio on wake. Physical testing is pending.
+After installing, reopen Folio and close it normally once to confirm the update before testing sleep.
+The sleeping page may be visible to others. Turn off Show page during sleep in Settings for privacy.
+Back up and update all linked Folio apps before upgrading notebooks to layers.
